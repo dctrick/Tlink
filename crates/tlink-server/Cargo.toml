@@ -18,3 +18,8 @@ tlink-protocol = { workspace = true }
 tlink-sources  = { workspace = true }
 tokio          = { workspace = true }
 tracing        = { workspace = true }
+
+[dev-dependencies]
+reqwest           = { workspace = true }
+tlink-audio       = { workspace = true }
+tokio-tungstenite = { workspace = true }

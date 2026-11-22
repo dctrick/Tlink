@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use rand::distr::{Alphanumeric, SampleString};
@@ -30,6 +30,10 @@ pub async fn websocket(State(state): State<AppState>, headers: HeaderMap, upgrad
         let session  = sessions.get(&id)?;
         (session.resuming().0 && !session.is_connected() && session.user_id == user_id).then(|| Arc::clone(session))
     });
+
+    if resumable.is_none() && state.draining.load(Ordering::Relaxed) {
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "node is draining"));
+    }
 
     let resumed = resumable.is_some();
 

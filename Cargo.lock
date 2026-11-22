@@ -3617,13 +3617,16 @@ dependencies = [
  "futures-util",
  "parking_lot 0.13.0",
  "rand 0.10.4",
+ "reqwest",
  "serde",
  "serde_json",
  "sysinfo",
+ "tlink-audio",
  "tlink-player",
  "tlink-protocol",
  "tlink-sources",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
 ]
 
