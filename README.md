@@ -147,6 +147,18 @@ The probe example loads identifiers against the live services and decodes the au
 | `crates/tlink-player` | Render workers, send scheduler, player API |
 | `crates/tlink-server` | REST, websocket, sessions, stats, metrics |
 
+## Benchmark
+
+Measured on Windows against Lavalink 4.2.2 (JDK 26.0.1) with identical `application.yml` (`http: true`, `opusEncodingQuality: 10`, `resamplingQuality: LOW`, `bufferDurationMs: 400`, `frameBufferDurationMs: 5000`), loading and buffering a local 120s 48 kHz stereo 128 kbps HTTP MP3 across `N` concurrent players (no voice sockets attached for `N > 1`):
+
+| Metric | Tlink 0.1.0 (`--release`) | Lavalink 4.2.2 (Java 26) |
+|---|---:|---:|
+| Startup time | 277 ms | 5,389 ms |
+| Idle RSS (`N = 0`) | 15.4 MB | 483.0 MB |
+| `N = 10` RSS / CPU / deficit | 44.1 MB / 14.4% / 0 | 513.5 MB / 0.0% / 0 |
+| `N = 100` RSS / CPU / deficit | 282.0 MB / 17.4% / 0 | 543.0 MB / 0.9% / 0 |
+| `N = 500` RSS / CPU / deficit | 1,271.8 MB / 12.5% / 0 | 658.0 MB / 5.1% / 0 |
+
 ## License
 
 MIT
