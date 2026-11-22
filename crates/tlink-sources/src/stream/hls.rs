@@ -41,6 +41,12 @@ pub fn parse_media_playlist(base: &str, body: &str) -> Result<MediaPlaylist, Sou
             playlist.ended = true;
         } else if let Some(value) = line.strip_prefix("#EXT-X-MAP:") {
             playlist.init_segment = attribute(value, "URI").map(|uri| base.join(&uri).map(String::from)).transpose()?;
+        } else if let Some(value) = line.strip_prefix("#EXT-X-KEY:") {
+            if let Some(method) = attribute(value, "METHOD")
+                && method != "NONE"
+            {
+                return Err(SourceError::Unavailable(format!("hls stream is encrypted ({method})")));
+            }
         } else if !line.starts_with('#') {
             playlist.segments.push(Segment { uri: base.join(line)?.to_string(), duration_ms: duration, sequence });
             sequence += 1;
