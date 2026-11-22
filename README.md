@@ -55,6 +55,7 @@ Tlink is early. The REST API, the websocket, sessions and resuming pass a Shouka
 | `POST /v4/sessions/{sessionId}/players/import` | Recreates an exported player, so you can move it to another node |
 | `GET /v4/sessions/{sessionId}/players/{guildId}/receive` | Websocket that streams received voice audio when `tlink.voiceReceive` is on |
 | `POST /v4/tlink/drain` | Marks the node as draining |
+| `GET /health` | Unauthenticated health check (`200` normally, `503` while draining) |
 
 These features are written but not yet tested.
 

@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 axum           = { workspace = true }
+axum-server    = { workspace = true }
 futures-util   = { workspace = true }
 parking_lot    = { workspace = true }
 rand           = { workspace = true }

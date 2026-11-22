@@ -37,11 +37,21 @@ pub struct ServerSection {
     pub port:    u16,
     #[serde(default = "default_address")]
     pub address: String,
+    pub ssl:     Option<SslSection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SslSection {
+    #[serde(default)]
+    pub enabled:     bool,
+    pub certificate: Option<String>,
+    pub private_key: Option<String>,
 }
 
 impl Default for ServerSection {
     fn default() -> Self {
-        Self { port: default_port(), address: default_address() }
+        Self { port: default_port(), address: default_address(), ssl: None }
     }
 }
 

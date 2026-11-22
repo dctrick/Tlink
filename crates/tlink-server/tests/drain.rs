@@ -55,6 +55,7 @@ async fn spawn_server() -> SocketAddr {
         sponsorblock:           false,
         lavasearch:             false,
         log_requests:           false,
+        tls:                    None,
         build_time:             1_700_000_000_000,
         git:                    Git { branch: "main".into(), commit: "test123".into(), commit_time: 1_700_000_000_000 },
     };
@@ -85,6 +86,9 @@ fn ws_request(address: SocketAddr, session_id: Option<&str>) -> tokio_tungstenit
 async fn drain_rejects_new_sessions_and_allows_resume() {
     let address = spawn_server().await;
     let http    = reqwest::Client::new();
+
+    let healthy = http.get(format!("http://{address}/health")).send().await.expect("health before drain");
+    assert_eq!(healthy.status(), 200);
 
     let (mut socket, _) = connect_async(ws_request(address, None)).await.expect("initial ws connect");
     let first           = socket.next().await.expect("ready frame").expect("valid ws message");
@@ -120,6 +124,9 @@ async fn drain_rejects_new_sessions_and_allows_resume() {
         .expect("post drain");
 
     assert_eq!(drain.status(), 200);
+
+    let unhealthy = http.get(format!("http://{address}/health")).send().await.expect("health after drain");
+    assert_eq!(unhealthy.status(), 503);
 
     let fresh = connect_async(ws_request(address, None)).await;
 

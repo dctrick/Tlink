@@ -11,7 +11,7 @@ use tlink_audio::filters::FILTER_NAMES;
 use tlink_audio::{EncoderSettings, ResamplingQuality};
 use tlink_player::{PlayerContext, PlayerSettings, Scheduler};
 use tlink_protocol::{Git, PluginEntry};
-use tlink_server::ServerConfig;
+use tlink_server::{ServerConfig, TlsConfig};
 use tlink_sources::sources::{
     AppleMusicSource, BandcampSource, DeezerConfig, DeezerSource, FloweryTtsConfig, FloweryTtsSource, HttpSource, JioSaavnSource, LocalSource, QobuzSource,
     SoundCloudSource, SpotifyConfig, SpotifySource, TidalSource, TwitchSource, VimeoSource, VkMusicSource, YandexMusicSource, YoutubeConfig, YoutubeSource,
@@ -311,6 +311,15 @@ async fn run(config: AppConfig) -> Result<(), String> {
 
     let metrics_path = config.metrics.prometheus.as_ref().filter(|prometheus| prometheus.enabled).map(|prometheus| prometheus.endpoint.clone());
 
+    let tls = match config.server.ssl.as_ref().filter(|ssl| ssl.enabled) {
+        Some(ssl) => {
+            let cert_path = ssl.certificate.clone().filter(|path| !path.is_empty()).ok_or("server.ssl.enabled is true but server.ssl.certificate is missing")?;
+            let key_path  = ssl.private_key.clone().filter(|path| !path.is_empty()).ok_or("server.ssl.enabled is true but server.ssl.privateKey is missing")?;
+            Some(TlsConfig { cert_path, key_path })
+        }
+        None => None,
+    };
+
     let server_config = ServerConfig {
         address,
         password:               server.password.clone(),
@@ -322,6 +331,7 @@ async fn run(config: AppConfig) -> Result<(), String> {
         sponsorblock,
         lavasearch,
         log_requests:           config.logging.request.enabled,
+        tls,
         build_time:             env!("TLINK_BUILD_TIME").parse::<i64>().expect("valid build time"),
         git:                    Git {
             branch:      env!("TLINK_GIT_BRANCH").to_owned(),

@@ -41,6 +41,7 @@ tlink-server   = { path = "crates/tlink-server" }
 aes-gcm            = "0.11"
 async-trait        = "0.1"
 axum               = { version = "0.8", features = ["ws", "macros"] }
+axum-server        = { version = "0.9", features = ["tls-rustls"] }
 base64             = "0.23"
 blowfish           = "0.10"
 bytes              = "1"

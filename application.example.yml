@@ -1,6 +1,10 @@
 server:
   port: 2333
   address: 0.0.0.0
+  #ssl:
+  #  enabled: true
+  #  certificate: /app/cert.pem
+  #  privateKey: /app/key.pem
 
 lavalink:
   server:

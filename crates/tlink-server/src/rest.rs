@@ -498,3 +498,11 @@ pub async fn drain(State(state): State<AppState>) -> Json<Value> {
     let players: usize = state.sessions.lock().values().map(|session| session.players().len()).sum();
     Json(json!({ "draining": true, "players": players }))
 }
+
+pub async fn health(State(state): State<AppState>) -> Response {
+    if state.draining.load(Ordering::Relaxed) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "status": "draining", "draining": true }))).into_response();
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "ok", "draining": false }))).into_response()
+}

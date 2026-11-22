@@ -27,6 +27,12 @@ pub use error::{ApiError, ApiResult};
 pub use session::Session;
 
 #[derive(Debug, Clone)]
+pub struct TlsConfig {
+    pub cert_path: String,
+    pub key_path:  String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub address:                SocketAddr,
     pub password:               String,
@@ -38,6 +44,7 @@ pub struct ServerConfig {
     pub sponsorblock:           bool,
     pub lavasearch:             bool,
     pub log_requests:           bool,
+    pub tls:                    Option<TlsConfig>,
     pub build_time:             i64,
     pub git:                    Git,
 }
@@ -104,12 +111,17 @@ pub fn router(state: AppState) -> Router {
         v4 = v4.route_service(path, get(stats::metrics).with_state(Arc::clone(&state)));
     }
 
-    let mut app = Router::new()
+    let protected = Router::new()
         .route("/version", get(rest::version))
         .nest("/v4", v4)
         .layer(middleware::from_fn(error_context))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), authorize))
         .with_state(Arc::clone(&state));
+
+    let mut app = Router::new()
+        .route("/health", get(rest::health))
+        .with_state(Arc::clone(&state))
+        .merge(protected);
 
     if state.config.log_requests {
         app = app.layer(tower_http::trace::TraceLayer::new_for_http());
@@ -200,14 +212,33 @@ pub fn spawn_background(state: AppState) {
 }
 
 pub async fn serve(state: AppState) -> std::io::Result<()> {
-    let address  = state.config.address;
-    let listener = tokio::net::TcpListener::bind(address).await?;
+    let address = state.config.address;
     spawn_background(Arc::clone(&state));
-    info!(%address, "tlink is listening");
 
-    axum::serve(listener, router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    if let Some(tls) = &state.config.tls {
+        let rustls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert_path, &tls.key_path).await?;
+        let handle = axum_server::Handle::new();
+        let stopper = handle.clone();
+
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            stopper.graceful_shutdown(Some(Duration::from_secs(10)));
+        });
+
+        info!(%address, "tlink is listening with tls");
+
+        axum_server::bind_rustls(address, rustls)
+            .handle(handle)
+            .serve(router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>())
+            .await?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        info!(%address, "tlink is listening");
+
+        axum::serve(listener, router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+    }
 
     let sessions: Vec<Arc<Session>> = state.sessions.lock().drain().map(|(_, session)| session).collect();
 
