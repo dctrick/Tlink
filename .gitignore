@@ -1,0 +1,6 @@
+/target
+/graft
+/logs
+*.log
+application.yml
+.ignore
