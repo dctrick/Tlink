@@ -218,30 +218,51 @@ impl SourceManager for SoundCloudSource {
             }
         };
 
-        let transcoding = transcodings
+        let mut candidates: Vec<&Value> = transcodings
             .iter()
             .filter(|transcoding| transcoding.get("url").is_some() && !transcoding.pointer("/format/protocol").and_then(Value::as_str).is_some_and(|protocol| protocol.contains("encrypted")))
-            .min_by_key(|transcoding| rank(transcoding))
-            .ok_or_else(|| SourceError::Unavailable("soundcloud track has no playable transcoding".into()))?;
+            .collect();
 
-        let lookup = transcoding["url"].as_str().expect("filtered on url");
+        candidates.sort_by_key(|transcoding| rank(transcoding));
 
-        let lookup = match item.get("track_authorization").and_then(Value::as_str) {
-            Some(authorization) => format!("{lookup}?track_authorization={authorization}"),
-            None => lookup.to_owned(),
-        };
-
-        let resolved = self.api(sources, &lookup, false).await?;
-        let url      = resolved.get("url").and_then(Value::as_str).ok_or_else(|| SourceError::Parse(format!("soundcloud stream lookup: {resolved}")))?.to_owned();
-        let mime     = transcoding.pointer("/format/mime_type").and_then(Value::as_str).unwrap_or("audio/mpeg").to_owned();
-        let ext      = if mime.contains("ogg") { "ogg" } else if mime.contains("mp4") || mime.contains("aac") { "m4a" } else { "mp3" };
-
-        if transcoding.pointer("/format/protocol").and_then(Value::as_str) == Some("progressive") {
-            let (stream, _) = HttpStream::open(sources.http.clone(), HttpRequestSpec::new(url), 0).await?;
-            return Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: Some(mime) }, starts_at_ms: 0 });
+        if candidates.is_empty() {
+            return Err(SourceError::Unavailable("soundcloud track has no playable transcoding".into()));
         }
 
-        let (stream, starts_at_ms) = HlsStream::open(sources.http.clone(), url, start_ms).await?;
-        Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: None }, starts_at_ms })
+        let authorization = item.get("track_authorization").and_then(Value::as_str);
+        let mut last_err  = None;
+
+        for transcoding in candidates {
+            let base   = transcoding["url"].as_str().expect("filtered on url");
+            let lookup = match authorization {
+                Some(authorization) => {
+                    let separator = if base.contains('?') { '&' } else { '?' };
+                    format!("{base}{separator}track_authorization={authorization}")
+                }
+                None => base.to_owned(),
+            };
+
+            let resolved = match self.api(sources, &lookup, false).await {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    last_err = Some(error);
+                    continue;
+                }
+            };
+
+            let url  = resolved.get("url").and_then(Value::as_str).ok_or_else(|| SourceError::Parse(format!("soundcloud stream lookup: {resolved}")))?.to_owned();
+            let mime = transcoding.pointer("/format/mime_type").and_then(Value::as_str).unwrap_or("audio/mpeg").to_owned();
+            let ext  = if mime.contains("ogg") { "ogg" } else if mime.contains("mp4") || mime.contains("aac") { "m4a" } else { "mp3" };
+
+            if transcoding.pointer("/format/protocol").and_then(Value::as_str) == Some("progressive") {
+                let (stream, _) = HttpStream::open(sources.http.clone(), HttpRequestSpec::new(url), 0).await?;
+                return Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: Some(mime) }, starts_at_ms: 0 });
+            }
+
+            let (stream, starts_at_ms) = HlsStream::open(sources.http.clone(), url, start_ms).await?;
+            return Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: None }, starts_at_ms });
+        }
+
+        Err(last_err.unwrap_or_else(|| SourceError::Unavailable("soundcloud track has no playable stream".into())))
     }
 }

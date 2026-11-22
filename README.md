@@ -32,7 +32,7 @@ Tlink is early. The REST API, the websocket, sessions and resuming pass a Shouka
 | Qobuz | Links and `qbsearch:`, played through a YouTube match |
 | Flowery TTS | `ftts://` text-to-speech streams |
 | Bandcamp | Tracks, albums, `bcsearch:` |
-| SoundCloud | Links and `scsearch:` load; playback is not working yet |
+| SoundCloud | Links and `scsearch:` |
 | Twitch | Live channels, untested |
 | Vimeo | Loads; playback is not working yet |
 | HTTP | Direct audio file URLs |
