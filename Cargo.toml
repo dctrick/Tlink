@@ -30,7 +30,7 @@ opus               = "0.4"
 parking_lot        = "0.13"
 rand               = "0.10"
 regex              = "1"
-reqwest            = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "gzip", "brotli", "http2", "cookies"] }
+reqwest            = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "gzip", "brotli", "http2", "cookies", "query", "form"] }
 rubato             = "5"
 serde              = { version = "1", features = ["derive"] }
 serde_json         = "1"
