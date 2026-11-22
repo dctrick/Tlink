@@ -205,7 +205,17 @@ fn validate_filters(state: &AppState, filters: &Filters) -> ApiResult<()> {
         ("lowPass", filters.low_pass.is_some()),
     ];
 
-    let disabled: Vec<&str> = used.iter().filter(|(name, used)| *used && !state.config.enabled_filters.contains(*name)).map(|(name, _)| *name).collect();
+    let mut disabled: Vec<&str> = used
+        .iter()
+        .filter(|(name, used)| *used && !state.config.enabled_filters.contains(*name))
+        .map(|(name, _)| *name)
+        .collect();
+
+    for name in filters.plugin_filters.keys() {
+        if matches!(name.as_str(), "echo" | "high-pass" | "low-pass" | "normalization") && !state.config.enabled_filters.contains(name.as_str()) {
+            disabled.push(name.as_str());
+        }
+    }
 
     if !disabled.is_empty() {
         return Err(ApiError::bad_request(format!("Following filters are disabled in the config: {}", disabled.join(", "))));

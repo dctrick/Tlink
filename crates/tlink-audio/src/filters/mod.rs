@@ -1,5 +1,6 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
 
+use serde_json::Value;
 use tlink_protocol::Filters;
 
 use crate::{CHANNELS, SAMPLE_RATE};
@@ -8,8 +9,9 @@ pub const BAND_FREQUENCIES: [f32; 15] = [
     25.0, 40.0, 63.0, 100.0, 160.0, 250.0, 400.0, 630.0, 1_000.0, 1_600.0, 2_500.0, 4_000.0, 6_300.0, 10_000.0, 16_000.0,
 ];
 
-pub const FILTER_NAMES: [&str; 10] = [
+pub const FILTER_NAMES: [&str; 14] = [
     "volume", "equalizer", "karaoke", "timescale", "tremolo", "vibrato", "distortion", "rotation", "channelMix", "lowPass",
+    "echo", "high-pass", "low-pass", "normalization",
 ];
 
 const RATE: f32 = SAMPLE_RATE as f32;
@@ -255,6 +257,131 @@ impl LowPass {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b0:    f32,
+    b1:    f32,
+    b2:    f32,
+    a1:    f32,
+    a2:    f32,
+    boost: f32,
+    z1:    [f32; CHANNELS],
+    z2:    [f32; CHANNELS],
+}
+
+impl Biquad {
+    fn high_pass(cutoff_hz: f32, boost: f32) -> Self {
+        let omega = TAU * cutoff_hz.clamp(1.0, RATE * 0.45) / RATE;
+        let cos   = omega.cos();
+        let alpha = omega.sin() / (2.0 * FRAC_1_SQRT_2);
+        let a0    = 1.0 + alpha;
+
+        Self {
+            b0:    ((1.0 + cos) * 0.5) / a0,
+            b1:    -(1.0 + cos) / a0,
+            b2:    ((1.0 + cos) * 0.5) / a0,
+            a1:    (-2.0 * cos) / a0,
+            a2:    (1.0 - alpha) / a0,
+            boost,
+            ..Self::default()
+        }
+    }
+
+    fn low_pass(cutoff_hz: f32, boost: f32) -> Self {
+        let omega = TAU * cutoff_hz.clamp(1.0, RATE * 0.45) / RATE;
+        let cos   = omega.cos();
+        let alpha = omega.sin() / (2.0 * FRAC_1_SQRT_2);
+        let a0    = 1.0 + alpha;
+
+        Self {
+            b0:    ((1.0 - cos) * 0.5) / a0,
+            b1:    (1.0 - cos) / a0,
+            b2:    ((1.0 - cos) * 0.5) / a0,
+            a1:    (-2.0 * cos) / a0,
+            a2:    (1.0 - alpha) / a0,
+            boost,
+            ..Self::default()
+        }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        for pair in frame.as_chunks_mut::<CHANNELS>().0 {
+            for (channel, sample) in pair.iter_mut().enumerate() {
+                let input        = *sample;
+                let output       = self.b0 * input + self.z1[channel];
+                self.z1[channel] = self.b1 * input - self.a1 * output + self.z2[channel];
+                self.z2[channel] = self.b2 * input - self.a2 * output;
+                *sample          = output * self.boost;
+            }
+        }
+    }
+}
+
+struct Echo {
+    decay: f32,
+    line:  Vec<f32>,
+    write: usize,
+}
+
+impl Echo {
+    fn new(echo_length_secs: f32, decay: f32) -> Self {
+        let frames = (echo_length_secs * RATE).round().clamp(1.0, RATE * 10.0) as usize;
+        Self { decay: decay.clamp(0.0, 1.0), line: vec![0.0; frames * CHANNELS], write: 0 }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        let length = self.line.len() / CHANNELS;
+
+        for pair in frame.as_chunks_mut::<CHANNELS>().0 {
+            for (channel, sample) in pair.iter_mut().enumerate() {
+                let index        = self.write * CHANNELS + channel;
+                let delayed      = self.line[index];
+                let output       = *sample + delayed * self.decay;
+                self.line[index] = output;
+                *sample          = output;
+            }
+
+            self.write = (self.write + 1) % length;
+        }
+    }
+}
+
+struct Normalization {
+    max_amplitude: f32,
+    adaptive:      bool,
+    peak:          f32,
+}
+
+impl Normalization {
+    fn new(max_amplitude: f32, adaptive: bool) -> Self {
+        Self { max_amplitude: max_amplitude.clamp(0.0, 1.0), adaptive, peak: 0.0 }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        if self.max_amplitude == 0.0 {
+            frame.fill(0.0);
+            return;
+        }
+
+        let frame_peak = frame.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+
+        let active_peak = if self.adaptive {
+            self.peak = self.peak.max(frame_peak);
+            self.peak
+        } else {
+            frame_peak
+        };
+
+        if active_peak > self.max_amplitude {
+            let scale = self.max_amplitude / active_peak;
+
+            for sample in frame.iter_mut() {
+                *sample *= scale;
+            }
+        }
+    }
+}
+
 enum Stage {
     Equalizer(Box<Equalizer>),
     Karaoke(Karaoke),
@@ -264,6 +391,10 @@ enum Stage {
     Distortion(Distortion),
     ChannelMix(ChannelMix),
     LowPass(LowPass),
+    HighPass(Biquad),
+    DspxLowPass(Biquad),
+    Echo(Echo),
+    Normalization(Normalization),
 }
 
 pub struct FilterChain {
@@ -351,6 +482,39 @@ impl FilterChain {
             }
         }
 
+        if let Some(high_pass) = filters.plugin_filters.get("high-pass") {
+            let cutoff = high_pass.get("cutoffFrequency").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let boost  = high_pass.get("boostFactor").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+
+            if cutoff > 0.0 && boost > 0.0 {
+                stages.push(Stage::HighPass(Biquad::high_pass(cutoff, boost)));
+            }
+        }
+
+        if let Some(low_pass) = filters.plugin_filters.get("low-pass") {
+            let cutoff = low_pass.get("cutoffFrequency").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let boost  = low_pass.get("boostFactor").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+
+            if cutoff > 0.0 && boost > 0.0 {
+                stages.push(Stage::DspxLowPass(Biquad::low_pass(cutoff, boost)));
+            }
+        }
+
+        if let Some(echo) = filters.plugin_filters.get("echo") {
+            let length = echo.get("echoLength").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let decay  = echo.get("decay").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+
+            if length > 0.0 && decay > 0.0 {
+                stages.push(Stage::Echo(Echo::new(length, decay)));
+            }
+        }
+
+        if let Some(normalization) = filters.plugin_filters.get("normalization") {
+            let max_amplitude = normalization.get("maxAmplitude").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            let adaptive      = normalization.get("adaptive").and_then(Value::as_bool).unwrap_or(true);
+            stages.push(Stage::Normalization(Normalization::new(max_amplitude, adaptive)));
+        }
+
         let filter_volume = filters.volume.unwrap_or(1.0).clamp(0.0, 5.0);
         let gain          = filter_volume * volume_curve(volume_percent);
 
@@ -376,6 +540,10 @@ impl FilterChain {
                 Stage::Distortion(stage) => stage.process(frame),
                 Stage::ChannelMix(stage) => stage.process(frame),
                 Stage::LowPass(stage) => stage.process(frame),
+                Stage::HighPass(stage) => stage.process(frame),
+                Stage::DspxLowPass(stage) => stage.process(frame),
+                Stage::Echo(stage) => stage.process(frame),
+                Stage::Normalization(stage) => stage.process(frame),
             }
         }
 
@@ -547,5 +715,29 @@ mod tests {
             FilterChain::new(&Filters::default(), percent).process(&mut output);
             assert_within_one_percent(channel_rms(&output, 0) / input_rms, expected);
         }
+    }
+
+    #[test]
+    fn lavadspx_high_pass_echo_and_normalization_work() {
+        let mut high_pass_filters = Filters::default();
+        high_pass_filters.plugin_filters.insert("high-pass".into(), serde_json::json!({ "cutoffFrequency": 5_000, "boostFactor": 1.0 }));
+        let mut hp = sine_1khz(4_800, 0.25);
+        FilterChain::new(&high_pass_filters, 100).process(&mut hp);
+        assert!(channel_rms(&hp[4_800..], 0) < 0.02);
+
+        let mut echo_filters = Filters::default();
+        echo_filters.plugin_filters.insert("echo".into(), serde_json::json!({ "echoLength": 0.01, "decay": 0.5 }));
+        let mut echo_buf = vec![0.0f32; 960 * CHANNELS];
+        echo_buf[0]      = 0.5;
+        echo_buf[1]      = 0.5;
+        FilterChain::new(&echo_filters, 100).process(&mut echo_buf);
+        assert_within_one_percent(echo_buf[480 * CHANNELS], 0.25);
+
+        let mut norm_filters = Filters::default();
+        norm_filters.plugin_filters.insert("normalization".into(), serde_json::json!({ "maxAmplitude": 0.25, "adaptive": true }));
+        let mut norm_buf = sine_1khz(960, 0.5);
+        FilterChain::new(&norm_filters, 100).process(&mut norm_buf);
+        let peak = norm_buf.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+        assert!(peak <= 0.251, "peak was {peak}");
     }
 }

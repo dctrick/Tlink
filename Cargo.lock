@@ -3584,6 +3584,7 @@ name = "tlink-audio"
 version = "0.1.0"
 dependencies = [
  "opus",
+ "serde_json",
  "symphonia",
  "thiserror",
  "tlink-protocol",
