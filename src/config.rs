@@ -76,6 +76,8 @@ pub struct LavalinkServer {
     pub resampling_quality:                  String,
     #[serde(default = "default_stuck")]
     pub track_stuck_threshold_ms:            u64,
+    #[serde(default = "enabled")]
+    pub use_seek_ghosting:                   bool,
     #[serde(default = "default_playlist_limit")]
     pub youtube_playlist_load_limit:         u32,
     #[serde(default = "default_update_interval")]

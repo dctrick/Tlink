@@ -36,6 +36,7 @@ async fn spawn_server() -> SocketAddr {
             resampling:         ResamplingQuality::Low,
             frame_buffer:       5,
             stuck_threshold_ms: 10_000,
+            use_seek_ghosting:  true,
             voice_receive:      false,
         },
     });

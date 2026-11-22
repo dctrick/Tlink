@@ -307,7 +307,9 @@ impl Worker {
         while let Ok(control) = self.control.try_recv() {
             match control {
                 Control::Seek(target) => {
-                    while self.drain.try_recv().is_ok() {}
+                    if !self.context.settings.use_seek_ghosting {
+                        while self.drain.try_recv().is_ok() {}
+                    }
 
                     if let Some(main) = self.main.as_mut()
                         && let Err(exception) = main.seek(&self.context, target, &self.filters)

@@ -29,6 +29,7 @@ lavalink:
     opusEncodingQuality: 10
     resamplingQuality: MEDIUM
     trackStuckThresholdMs: 10000
+    useSeekGhosting: true
     youtubePlaylistLoadLimit: 6
     playerUpdateInterval: 5
     youtubeSearchEnabled: true

@@ -233,6 +233,7 @@ async fn run(config: AppConfig) -> Result<(), String> {
             resampling:         resampling(&server.resampling_quality)?,
             frame_buffer:       (server.frame_buffer_duration_ms / 20).clamp(3, 10) as usize,
             stuck_threshold_ms: server.track_stuck_threshold_ms,
+            use_seek_ghosting:  server.use_seek_ghosting,
             voice_receive:      config.tlink.voice_receive,
         },
     });

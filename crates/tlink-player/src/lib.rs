@@ -51,6 +51,7 @@ pub struct PlayerSettings {
     pub resampling:         ResamplingQuality,
     pub frame_buffer:       usize,
     pub stuck_threshold_ms: u64,
+    pub use_seek_ghosting:  bool,
     pub voice_receive:      bool,
 }
 
