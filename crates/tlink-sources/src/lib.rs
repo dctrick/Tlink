@@ -8,10 +8,11 @@ pub mod stream;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::Serialize;
 use serde_json::Map;
 use thiserror::Error;
 use tlink_audio::MediaInput;
-use tlink_protocol::{DecodedTrack, Exception, JsonObject, LoadResult, Severity, Track, TrackInfo, encode_track};
+use tlink_protocol::{DecodedTrack, Exception, JsonObject, LoadResult, Playlist, Severity, Track, TrackInfo, encode_track};
 use tracing::warn;
 
 pub use client::{HttpClients, HttpSettings};
@@ -58,6 +59,64 @@ pub struct OpenedStream {
     pub starts_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchTypes {
+    pub track:    bool,
+    pub album:    bool,
+    pub artist:   bool,
+    pub playlist: bool,
+    pub text:     bool,
+}
+
+impl SearchTypes {
+    pub fn parse(raw: Option<&str>) -> Self {
+        let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
+            return Self { track: true, album: true, artist: true, playlist: true, text: true };
+        };
+
+        let mut types = Self::default();
+
+        for part in raw.split(',').map(|part| part.trim().to_ascii_lowercase()) {
+            match part.as_str() {
+                "track" => types.track = true,
+                "album" => types.album = true,
+                "artist" => types.artist = true,
+                "playlist" => types.playlist = true,
+                "text" => types.text = true,
+                _ => {}
+            }
+        }
+
+        types
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchText {
+    pub text:   String,
+    pub plugin: JsonObject,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SearchResult {
+    pub tracks:    Vec<Track>,
+    pub albums:    Vec<Playlist>,
+    pub artists:   Vec<Playlist>,
+    pub playlists: Vec<Playlist>,
+    pub texts:     Vec<SearchText>,
+    pub plugin:    JsonObject,
+}
+
+impl SearchResult {
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+            && self.albums.is_empty()
+            && self.artists.is_empty()
+            && self.playlists.is_empty()
+            && self.texts.is_empty()
+    }
+}
+
 #[async_trait]
 pub trait SourceManager: Send + Sync {
     fn name(&self) -> &'static str;
@@ -65,6 +124,10 @@ pub trait SourceManager: Send + Sync {
     async fn load(&self, sources: &Sources, identifier: &str) -> Result<Option<LoadResult>, SourceError>;
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError>;
+
+    async fn search(&self, _sources: &Sources, _query: &str, _types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        Ok(None)
+    }
 
     fn plugin_info(&self, _track: &DecodedTrack) -> JsonObject {
         JsonObject::new()
@@ -107,6 +170,32 @@ impl Sources {
         }
 
         LoadResult::Empty(None)
+    }
+
+    pub async fn search(&self, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        for manager in &self.managers {
+            if let Some(result) = manager.search(self, query, types).await? {
+                return Ok(Some(result));
+            }
+        }
+
+        if !types.track {
+            return Ok(None);
+        }
+
+        let tracks = match self.load(query).await {
+            LoadResult::Search(tracks) => tracks,
+            LoadResult::Track(track) => vec![track],
+            LoadResult::Playlist(playlist) => playlist.tracks,
+            LoadResult::Empty(_) => Vec::new(),
+            LoadResult::Error(exception) => return Err(SourceError::Unavailable(exception.message.unwrap_or_else(|| "search failed".into()))),
+        };
+
+        if tracks.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(SearchResult { tracks, ..SearchResult::default() }))
     }
 
     pub async fn open(&self, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {

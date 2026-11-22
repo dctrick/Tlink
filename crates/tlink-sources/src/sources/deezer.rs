@@ -4,7 +4,8 @@ use serde_json::{Map, Value};
 use tlink_protocol::{DecodedTrack, JsonObject, LoadResult, Playlist, PlaylistInfo, Track, TrackInfo};
 
 use super::mirror::{MirrorExtras, mirror_track, open_mirrored};
-use crate::{OpenedStream, SourceError, SourceManager, Sources, strip_prefix};
+use super::search_collection;
+use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, strip_prefix};
 
 const API: &str = "https://api.deezer.com";
 
@@ -172,6 +173,74 @@ impl SourceManager for DeezerSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         open_mirrored(sources, track, start_ms).await
+    }
+
+    async fn search(&self, sources: &Sources, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        let Some(query) = strip_prefix(query, &["dzsearch:"]) else {
+            return Ok(None);
+        };
+
+        let encoded    = urlencode(query);
+        let mut result = SearchResult::default();
+
+        if types.track {
+            let response  = self.get(sources, &format!("/search?q={encoded}"), true).await?;
+            result.tracks = response.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|item| deezer_track(item, None)).collect();
+        }
+
+        if types.album {
+            let response  = self.get(sources, &format!("/search/album?q={encoded}"), true).await?;
+            result.albums = response
+                .get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = item.get("title")?.as_str()?.to_owned();
+                    let url     = item.get("link").and_then(Value::as_str).map(str::to_owned);
+                    let artwork = item.get("cover_xl").and_then(Value::as_str).map(str::to_owned);
+                    let author  = item.pointer("/artist/name").and_then(Value::as_str).map(str::to_owned);
+                    let total   = item.get("nb_tracks").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "album", url, artwork, author, total))
+                })
+                .collect();
+        }
+
+        if types.artist {
+            let response   = self.get(sources, &format!("/search/artist?q={encoded}"), true).await?;
+            result.artists = response
+                .get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = item.get("name")?.as_str()?.to_owned();
+                    let url     = item.get("link").and_then(Value::as_str).map(str::to_owned);
+                    let artwork = item.get("picture_xl").and_then(Value::as_str).map(str::to_owned);
+                    Some(search_collection(name.clone(), "artist", url, artwork, Some(name), 0))
+                })
+                .collect();
+        }
+
+        if types.playlist {
+            let response     = self.get(sources, &format!("/search/playlist?q={encoded}"), true).await?;
+            result.playlists = response
+                .get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = item.get("title")?.as_str()?.to_owned();
+                    let url     = item.get("link").and_then(Value::as_str).map(str::to_owned);
+                    let artwork = item.get("picture_xl").and_then(Value::as_str).map(str::to_owned);
+                    let author  = item.pointer("/user/name").and_then(Value::as_str).map(str::to_owned);
+                    let total   = item.get("nb_tracks").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "playlist", url, artwork, author, total))
+                })
+                .collect();
+        }
+
+        Ok(Some(result))
     }
 
     fn plugin_info(&self, track: &DecodedTrack) -> JsonObject {

@@ -8,7 +8,8 @@ use tokio::sync::Mutex;
 
 use super::deezer::urlencode;
 use super::mirror::{MirrorExtras, mirror_track, open_mirrored};
-use crate::{OpenedStream, SourceError, SourceManager, Sources, strip_prefix};
+use super::search_collection;
+use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, strip_prefix};
 
 const API: &str = "https://api.spotify.com/v1";
 
@@ -232,6 +233,101 @@ impl SourceManager for SpotifySource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         open_mirrored(sources, track, start_ms).await
+    }
+
+    async fn search(&self, sources: &Sources, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        let Some(query) = strip_prefix(query, &["spsearch:"]) else {
+            return Ok(None);
+        };
+
+        let mut wanted = Vec::new();
+
+        if types.track {
+            wanted.push("track");
+        }
+
+        if types.album {
+            wanted.push("album");
+        }
+
+        if types.artist {
+            wanted.push("artist");
+        }
+
+        if types.playlist {
+            wanted.push("playlist");
+        }
+
+        let mut result = SearchResult::default();
+
+        if wanted.is_empty() {
+            return Ok(Some(result));
+        }
+
+        let market   = &self.config.country_code;
+        let url      = format!("{API}/search?q={}&type={}&limit=10&market={market}", urlencode(query), wanted.join(","));
+        let response = self.get(sources, &url, true).await?;
+
+        let first_image = |item: &Value| {
+            item.get("images")
+                .and_then(Value::as_array)
+                .and_then(|images| images.first())
+                .and_then(|image| image.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+
+        if types.track {
+            result.tracks = response.pointer("/tracks/items").and_then(Value::as_array).into_iter().flatten().filter_map(|item| spotify_track(item, None)).collect();
+        }
+
+        if types.album {
+            result.albums = response
+                .pointer("/albums/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = item.get("name")?.as_str()?.to_owned();
+                    let url     = item.pointer("/external_urls/spotify").and_then(Value::as_str).map(str::to_owned);
+                    let author  = item.pointer("/artists/0/name").and_then(Value::as_str).map(str::to_owned);
+                    let total   = item.get("total_tracks").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "album", url, first_image(item), author, total))
+                })
+                .collect();
+        }
+
+        if types.artist {
+            result.artists = response
+                .pointer("/artists/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.to_owned();
+                    let url  = item.pointer("/external_urls/spotify").and_then(Value::as_str).map(str::to_owned);
+                    Some(search_collection(name.clone(), "artist", url, first_image(item), Some(name), 0))
+                })
+                .collect();
+        }
+
+        if types.playlist {
+            result.playlists = response
+                .pointer("/playlists/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name   = item.get("name")?.as_str()?.to_owned();
+                    let url    = item.pointer("/external_urls/spotify").and_then(Value::as_str).map(str::to_owned);
+                    let author = item.pointer("/owner/display_name").and_then(Value::as_str).map(str::to_owned);
+                    let total  = item.pointer("/tracks/total").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "playlist", url, first_image(item), author, total))
+                })
+                .collect();
+        }
+
+        Ok(Some(result))
     }
 
     fn plugin_info(&self, track: &DecodedTrack) -> JsonObject {

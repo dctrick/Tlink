@@ -12,7 +12,7 @@ use tlink_protocol::{
     DecodedTrack, Filters, Info, JsonObject, LoadResult, Player as PlayerModel, SessionInfo, Track, UpdatePlayer, UpdatePlayerTrack, UpdateSession, Version,
     VoiceState, decode_track as decode_encoded,
 };
-use tlink_sources::{lyrics, sponsorblock};
+use tlink_sources::{SearchTypes, lyrics, sponsorblock};
 
 use crate::{ApiError, ApiResult, AppState, Session};
 
@@ -71,37 +71,21 @@ pub struct SearchQuery {
     types: Option<String>,
 }
 
-#[derive(Serialize, Default)]
-pub struct SearchResult {
-    tracks:    Vec<Track>,
-    albums:    Vec<Value>,
-    artists:   Vec<Value>,
-    playlists: Vec<Value>,
-    texts:     Vec<Value>,
-    plugin:    JsonObject,
-}
-
 pub async fn load_search(State(state): State<AppState>, Query(query): Query<SearchQuery>) -> ApiResult<Response> {
     if !state.config.lavasearch {
         return Err(ApiError::not_found("lavasearch is disabled"));
     }
 
-    let types: Vec<String> = query.types.as_deref().unwrap_or("track").split(',').map(|kind| kind.trim().to_lowercase()).collect();
-    let mut result         = SearchResult::default();
+    let types  = SearchTypes::parse(query.types.as_deref());
+    let result = state
+        .sources
+        .search(&query.query, types)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
 
-    if types.iter().any(|kind| kind == "track") {
-        result.tracks = match state.sources.load(&query.query).await {
-            LoadResult::Search(tracks) => tracks,
-            LoadResult::Track(track) => vec![track],
-            LoadResult::Playlist(playlist) => playlist.tracks,
-            LoadResult::Empty(_) => Vec::new(),
-            LoadResult::Error(exception) => return Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, exception.message.unwrap_or_default())),
-        };
-    }
-
-    if result.tracks.is_empty() {
+    let Some(result) = result.filter(|result| !result.is_empty()) else {
         return Ok(StatusCode::NO_CONTENT.into_response());
-    }
+    };
 
     Ok(Json(result).into_response())
 }

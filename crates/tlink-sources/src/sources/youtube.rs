@@ -11,8 +11,9 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use url::Url;
 
+use super::search_collection;
 use crate::stream::{HlsStream, HttpRequestSpec, HttpStream, ProcessStream};
-use crate::{OpenedStream, SourceError, SourceManager, Sources, make_track, strip_prefix};
+use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, make_track, strip_prefix};
 
 const WEB_VERSION: &str       = "2.20251120.01.00";
 const REMIX_VERSION: &str     = "1.20251117.01.00";
@@ -436,6 +437,44 @@ impl SourceManager for YoutubeSource {
 
         Err(last_error.unwrap_or_else(|| SourceError::Unavailable("no youtube client could play the video".into())))
     }
+
+    async fn search(&self, sources: &Sources, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        let (query, music) = if let Some(query) = strip_prefix(query, &["ytsearch:"]) {
+            (query, false)
+        } else if let Some(query) = strip_prefix(query, &["ytmsearch:"]) {
+            (query, true)
+        } else {
+            return Ok(None);
+        };
+
+        if !self.config.search_enabled {
+            return Ok(None);
+        }
+
+        let response   = self.innertube(sources, "search", music, json!({ "query": query })).await?;
+        let mut result = SearchResult::default();
+
+        if types.track {
+            result.tracks = if music {
+                find_all(&response, "musicResponsiveListItemRenderer").into_iter().filter_map(music_item_track).collect()
+            } else {
+                let mut tracks: Vec<Track> = find_all(&response, "videoRenderer").into_iter().filter_map(search_item_track).collect();
+                tracks.extend(find_all(&response, "lockupViewModel").into_iter().filter_map(lockup_track));
+                tracks
+            };
+        }
+
+        if types.playlist {
+            result.playlists.extend(find_all(&response, "playlistRenderer").into_iter().filter_map(search_playlist));
+            result.playlists.extend(find_all(&response, "lockupViewModel").into_iter().filter_map(lockup_playlist));
+        }
+
+        if types.artist {
+            result.artists.extend(find_all(&response, "channelRenderer").into_iter().filter_map(search_channel));
+        }
+
+        Ok(Some(result))
+    }
 }
 
 async fn open_ytdlp(config: YtdlpConfig, video_id: &str) -> Result<OpenedStream, SourceError> {
@@ -734,6 +773,81 @@ fn playlist(name: String, tracks: Vec<Track>, selected: Option<&str>) -> Playlis
         .unwrap_or(-1);
 
     Playlist { info: PlaylistInfo { name, selected_track }, plugin_info: Map::new(), tracks }
+}
+
+fn normalize_url(url: &str) -> String {
+    if url.starts_with("//") { format!("https:{url}") } else { url.to_owned() }
+}
+
+fn search_playlist(item: &Value) -> Option<Playlist> {
+    let id      = item.get("playlistId")?.as_str()?;
+    let title   = text(item.get("title"))?;
+    let author  = text(item.get("shortBylineText")).or_else(|| text(item.get("longBylineText")));
+    let artwork = find_all(item, "thumbnails")
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .last()
+        .and_then(|thumb| thumb.get("url"))
+        .and_then(Value::as_str)
+        .map(normalize_url);
+    let total   = item.get("videoCount").and_then(Value::as_str).and_then(|raw| raw.parse::<u64>().ok()).unwrap_or(0);
+    Some(search_collection(title, "playlist", Some(format!("https://www.youtube.com/playlist?list={id}")), artwork, author, total))
+}
+
+fn lockup_playlist(item: &Value) -> Option<Playlist> {
+    if item.get("contentType")?.as_str()? != "LOCKUP_CONTENT_TYPE_PLAYLIST" {
+        return None;
+    }
+
+    let id       = item.get("contentId")?.as_str()?;
+    let metadata = item.pointer("/metadata/lockupMetadataViewModel")?;
+    let title    = text(metadata.get("title"))?;
+
+    let author = find_all(metadata, "metadataParts")
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .find_map(|part| text(part.get("text")));
+
+    let artwork = item
+        .get("contentImage")
+        .and_then(|image| {
+            find_all(image, "sources")
+                .into_iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .last()
+                .and_then(|source| source.get("url"))
+                .and_then(Value::as_str)
+                .map(normalize_url)
+        });
+
+    let total = item
+        .get("contentImage")
+        .and_then(|image| {
+            find_all(image, "thumbnailBadgeViewModel")
+                .into_iter()
+                .find_map(|badge| badge.get("text").and_then(Value::as_str).and_then(|raw| raw.split_whitespace().next()?.parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+
+    Some(search_collection(title, "playlist", Some(format!("https://www.youtube.com/playlist?list={id}")), artwork, author, total))
+}
+
+fn search_channel(item: &Value) -> Option<Playlist> {
+    let id      = item.get("channelId")?.as_str()?;
+    let title   = text(item.get("title"))?;
+    let artwork = find_all(item, "thumbnails")
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .last()
+        .and_then(|thumb| thumb.get("url"))
+        .and_then(Value::as_str)
+        .map(normalize_url);
+
+    Some(search_collection(title.clone(), "artist", Some(format!("https://www.youtube.com/channel/{id}")), artwork, Some(title), 0))
 }
 
 #[cfg(test)]

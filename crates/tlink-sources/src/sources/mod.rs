@@ -23,7 +23,9 @@ pub use youtube::{YoutubeConfig, YoutubeSource, YtdlpConfig};
 
 use std::path::Path;
 
+use serde_json::{Map, Value};
 use tlink_audio::{Decoder, MediaInput};
+use tlink_protocol::{Playlist, PlaylistInfo};
 
 use crate::SourceError;
 
@@ -53,4 +55,15 @@ pub(crate) fn source_data_utf(value: &str) -> Vec<u8> {
 pub(crate) fn read_source_utf(data: &[u8]) -> Option<String> {
     let mut reader = tlink_protocol::Reader { bytes: data, pos: 0 };
     reader.utf().ok()
+}
+
+pub(crate) fn search_collection(name: String, kind: &str, url: Option<String>, artwork: Option<String>, author: Option<String>, total_tracks: u64) -> Playlist {
+    let mut plugin_info = Map::new();
+    plugin_info.insert("type".into(), kind.into());
+    plugin_info.insert("url".into(), url.map(Value::from).unwrap_or(Value::Null));
+    plugin_info.insert("artworkUrl".into(), artwork.map(Value::from).unwrap_or(Value::Null));
+    plugin_info.insert("author".into(), author.map(Value::from).unwrap_or(Value::Null));
+    plugin_info.insert("totalTracks".into(), total_tracks.into());
+
+    Playlist { info: PlaylistInfo { name, selected_track: -1 }, plugin_info, tracks: Vec::new() }
 }
