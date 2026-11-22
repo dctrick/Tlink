@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use url::Url;
 
-use crate::stream::{HlsStream, HttpRequestSpec, HttpStream};
+use crate::stream::{HlsStream, HttpRequestSpec, HttpStream, ProcessStream};
 use crate::{OpenedStream, SourceError, SourceManager, Sources, make_track, strip_prefix};
 
 const WEB_VERSION: &str       = "2.20251120.01.00";
@@ -31,7 +31,17 @@ pub struct YoutubeConfig {
     pub po_token:            Option<String>,
     pub visitor_data:        Option<String>,
     pub pot_provider:        Option<String>,
+    pub ytdlp:               Option<YtdlpConfig>,
 }
+
+#[derive(Debug, Clone)]
+pub struct YtdlpConfig {
+    pub path:       String,
+    pub extra_args: Vec<String>,
+}
+
+const YTDLP_FORMAT: &str          = "bestaudio[ext=webm]/bestaudio/best";
+const NATIVE_RETRY_AFTER: Duration = Duration::from_secs(600);
 
 struct Profile {
     name:       &'static str,
@@ -76,6 +86,7 @@ pub struct YoutubeSource {
     id_regex: Regex,
     visitor:  Mutex<Option<(String, Instant)>>,
     pot:      Mutex<Option<(String, String, Instant)>>,
+    native_capped: Mutex<Option<Instant>>,
 }
 
 impl YoutubeSource {
@@ -99,6 +110,7 @@ impl YoutubeSource {
             id_regex: Regex::new("^[A-Za-z0-9_-]{11}$").expect("static regex"),
             visitor:  Mutex::new(None),
             pot:      Mutex::new(None),
+            native_capped: Mutex::new(None),
         })
     }
 
@@ -403,8 +415,9 @@ impl SourceManager for YoutubeSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         let mut last_error = None;
+        let skip_native    = self.config.ytdlp.is_some() && !track.info.is_stream && self.native_capped.lock().await.is_some_and(|since| since.elapsed() < NATIVE_RETRY_AFTER);
 
-        for slot in self.ordered_clients() {
+        for slot in self.ordered_clients().into_iter().filter(|_| !skip_native) {
             match self.open_with(sources, slot.profile, track, start_ms).await {
                 Ok(stream) => {
                     slot.failures.store(0, Ordering::Relaxed);
@@ -418,8 +431,36 @@ impl SourceManager for YoutubeSource {
             }
         }
 
+        if let Some(ytdlp) = &self.config.ytdlp
+            && !track.info.is_stream
+        {
+            if !skip_native {
+                *self.native_capped.lock().await = Some(Instant::now());
+            }
+
+            return open_ytdlp(ytdlp.clone(), &track.info.identifier).await;
+        }
+
         Err(last_error.unwrap_or_else(|| SourceError::Unavailable("no youtube client could play the video".into())))
     }
+}
+
+async fn open_ytdlp(config: YtdlpConfig, video_id: &str) -> Result<OpenedStream, SourceError> {
+    let mut args: Vec<String> = ["-f", YTDLP_FORMAT, "--no-playlist", "--no-progress", "--quiet", "--no-warnings", "-o", "-"].map(str::to_owned).to_vec();
+    args.extend(config.extra_args);
+    args.push("--".into());
+    args.push(format!("https://www.youtube.com/watch?v={video_id}"));
+
+    let stream = tokio::task::spawn_blocking(move || {
+        let stream = ProcessStream::spawn(&config.path, &args)?;
+        stream.wait_for_data()?;
+        Ok::<_, SourceError>(stream)
+    })
+    .await
+    .map_err(|error| SourceError::Parse(format!("yt-dlp task failed: {error}")))??;
+
+    debug!(video = video_id, "streaming through yt-dlp");
+    Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: None, mime: None }, starts_at_ms: 0 })
 }
 
 impl YoutubeSource {

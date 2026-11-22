@@ -29,7 +29,7 @@ Standalone Discord audio node in Rust, wire compatible with Lavalink v4 (target:
 
 ## Traps
 
-- YouTube: unauthenticated clients (IOS, ANDROID, ANDROID_VR) get 403 after about 768 KB for most videos (Nov 2026). Full playback needs `plugins.youtube.poToken` + `visitorData` or `potProvider`. The open path probes the stream tail to fail fast.
+- YouTube: unauthenticated clients (IOS, ANDROID, ANDROID_VR) get 403 after about 768 KB for most videos (Nov 2026). The open path probes the stream tail, then falls back to yt-dlp (`plugins.youtube.ytdlp`, same approach as the Xerona bot) and buffers its stdout in memory so seeking works. After one cap, native clients are skipped for 10 minutes. yt-dlp must be on PATH.
 - YouTube: player requests need `visitorData`, otherwise LOGIN_REQUIRED bot checks.
 - YouTube: Range requests over 1 MiB return 403; `STREAM_WINDOW` stays at 1 MiB.
 - A stale `tlink.exe` keeps port 2333 after a session ends; stop it before restarting.

@@ -19,7 +19,7 @@ pub use soundcloud::SoundCloudSource;
 pub use spotify::{SpotifyConfig, SpotifySource};
 pub use twitch::TwitchSource;
 pub use vimeo::VimeoSource;
-pub use youtube::{YoutubeConfig, YoutubeSource};
+pub use youtube::{YoutubeConfig, YoutubeSource, YtdlpConfig};
 
 use std::path::Path;
 

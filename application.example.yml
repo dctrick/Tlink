@@ -54,6 +54,10 @@ plugins:
     #poToken: ""
     #visitorData: ""
     #potProvider: "http://127.0.0.1:4416"
+    ytdlp:
+      enabled: true
+      path: "yt-dlp"
+      extraArgs: []
   lavasrc:
     providers:
       - "ytsearch:\"%ISRC%\""

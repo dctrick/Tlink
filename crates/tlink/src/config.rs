@@ -218,6 +218,29 @@ pub struct YoutubePlugin {
     pub po_token:              Option<String>,
     pub visitor_data:          Option<String>,
     pub pot_provider:          Option<String>,
+    #[serde(default)]
+    pub ytdlp:                 YtdlpPlugin,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtdlpPlugin {
+    #[serde(default = "enabled")]
+    pub enabled:    bool,
+    #[serde(default = "default_ytdlp_path")]
+    pub path:       String,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+impl Default for YtdlpPlugin {
+    fn default() -> Self {
+        Self { enabled: true, path: default_ytdlp_path(), extra_args: Vec::new() }
+    }
+}
+
+fn default_ytdlp_path() -> String {
+    "yt-dlp".into()
 }
 
 pub fn default_clients() -> Vec<String> {

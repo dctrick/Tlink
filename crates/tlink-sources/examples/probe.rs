@@ -11,7 +11,7 @@ async fn main() {
     tracing_subscriber::fmt().with_env_filter("warn").init();
     let settings = HttpSettings { proxy: None, connect_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(15) };
     let mut sources = Sources::new(HttpClients::new(settings, None).unwrap(), vec!["ytsearch:\"%ISRC%\"".into(), "ytsearch:%QUERY%".into()]);
-    let youtube = YoutubeConfig { clients: vec!["IOS".into(), "ANDROID".into(), "ANDROID_VR".into()], search_enabled: true, playlist_page_limit: 2, allow_direct_ids: true, po_token: None, visitor_data: None, pot_provider: None };
+    let youtube = YoutubeConfig { clients: vec!["IOS".into(), "ANDROID".into(), "ANDROID_VR".into()], search_enabled: true, playlist_page_limit: 2, allow_direct_ids: true, po_token: None, visitor_data: None, pot_provider: None, ytdlp: Some(tlink_sources::sources::YtdlpConfig { path: "yt-dlp".into(), extra_args: Vec::new() }) };
     sources.register(Arc::new(YoutubeSource::new(youtube).unwrap()));
     sources.register(Arc::new(SoundCloudSource::new(true, false)));
     sources.register(Arc::new(BandcampSource::new()));
@@ -59,7 +59,9 @@ async fn main() {
             let mut opus = 0usize;
             let rate = decoder.sample_rate();
 
-            while pcm < rate as usize * 2 * 60 && opus < 3_000 {
+            let seeked = decoder.seek(150_000).map_err(|error| error.to_string())?;
+
+            loop {
                 match decoder.next_chunk().map_err(|error| error.to_string())? {
                     Some(DecodedChunk::Pcm { samples, .. }) => pcm += samples.len(),
                     Some(DecodedChunk::Opus { .. }) => opus += 1,
@@ -67,7 +69,7 @@ async fn main() {
                 }
             }
 
-            Ok::<_, String>(format!("rate={rate} passthrough={passthrough} decoded_seconds={}", pcm / (rate as usize * 2) + opus / 50))
+            Ok::<_, String>(format!("rate={rate} passthrough={passthrough} seeked_to={seeked}ms decoded_after_seek={}s", pcm / (rate as usize * 2) + opus / 50))
         })
         .await
         .unwrap();

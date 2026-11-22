@@ -14,13 +14,19 @@ use tlink_protocol::PluginEntry;
 use tlink_server::ServerConfig;
 use tlink_sources::sources::{
     AppleMusicSource, BandcampSource, DeezerSource, HttpSource, LocalSource, SoundCloudSource, SpotifyConfig, SpotifySource, TwitchSource, VimeoSource, YoutubeConfig,
-    YoutubeSource,
+    YoutubeSource, YtdlpConfig,
 };
 use tlink_sources::{HttpClients, HttpSettings, IpBlock, RoutePlanner, RoutePlannerConfig, Sources, Strategy};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use config::AppConfig;
+use config::{AppConfig, YtdlpPlugin};
+
+impl YtdlpPlugin {
+    fn enabled_config(self) -> Option<YtdlpConfig> {
+        self.enabled.then_some(YtdlpConfig { path: self.path, extra_args: self.extra_args })
+    }
+}
 
 fn config_path() -> PathBuf {
     let mut args = std::env::args().skip(1);
@@ -112,6 +118,7 @@ fn build_sources(config: &AppConfig) -> Result<(Sources, Vec<PluginEntry>), Stri
             po_token:            youtube_plugin.and_then(|plugin| plugin.po_token.clone()),
             visitor_data:        youtube_plugin.and_then(|plugin| plugin.visitor_data.clone()),
             pot_provider:        youtube_plugin.and_then(|plugin| plugin.pot_provider.clone()),
+            ytdlp:               youtube_plugin.map(|plugin| plugin.ytdlp.clone()).unwrap_or_default().enabled_config(),
         };
 
         list.register(Arc::new(YoutubeSource::new(youtube).map_err(|error| error.to_string())?));
