@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tlink_player::{Player, TrackJob};
 use tlink_protocol::{
-    DecodedTrack, Filters, Git, Info, JsonObject, LoadResult, Player as PlayerModel, SessionInfo, Track, UpdatePlayer, UpdatePlayerTrack, UpdateSession, Version,
+    DecodedTrack, Filters, Info, JsonObject, LoadResult, Player as PlayerModel, SessionInfo, Track, UpdatePlayer, UpdatePlayerTrack, UpdateSession, Version,
     VoiceState, decode_track as decode_encoded,
 };
 use tlink_sources::{lyrics, sponsorblock};
@@ -36,8 +36,8 @@ pub async fn info(State(state): State<AppState>) -> Json<Info> {
             pre_release: None,
             build:       Some(format!("tlink.{}", env!("CARGO_PKG_VERSION"))),
         },
-        build_time:      0,
-        git:             Git { branch: "main".into(), commit: "unknown".into(), commit_time: 0 },
+        build_time:      state.config.build_time,
+        git:             state.config.git.clone(),
         jvm:             "none (tlink, rust)".into(),
         lavaplayer:      format!("tlink-audio {}", env!("CARGO_PKG_VERSION")),
         source_managers: state.sources.names(),

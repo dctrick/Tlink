@@ -10,7 +10,7 @@ use std::time::Duration;
 use tlink_audio::filters::FILTER_NAMES;
 use tlink_audio::{EncoderSettings, ResamplingQuality};
 use tlink_player::{PlayerContext, PlayerSettings, Scheduler};
-use tlink_protocol::PluginEntry;
+use tlink_protocol::{Git, PluginEntry};
 use tlink_server::ServerConfig;
 use tlink_sources::sources::{
     AppleMusicSource, BandcampSource, DeezerSource, HttpSource, LocalSource, SoundCloudSource, SpotifyConfig, SpotifySource, TwitchSource, VimeoSource, YoutubeConfig,
@@ -244,7 +244,7 @@ async fn run(config: AppConfig) -> Result<(), String> {
 
     let server_config = ServerConfig {
         address,
-        password: server.password.clone(),
+        password:               server.password.clone(),
         player_update_interval: server.player_update_interval,
         enabled_filters,
         plugins,
@@ -252,6 +252,12 @@ async fn run(config: AppConfig) -> Result<(), String> {
         lyrics,
         sponsorblock,
         lavasearch,
+        build_time:             env!("TLINK_BUILD_TIME").parse::<i64>().expect("valid build time"),
+        git:                    Git {
+            branch:      env!("TLINK_GIT_BRANCH").to_owned(),
+            commit:      env!("TLINK_GIT_COMMIT").to_owned(),
+            commit_time: env!("TLINK_GIT_TIME").parse::<i64>().expect("valid git commit time"),
+        },
     };
 
     info!(sources = ?players.sources.names(), send_threads = threads, "starting tlink {version}");

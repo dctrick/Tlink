@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tlink_audio::{EncoderSettings, ResamplingQuality};
 use tlink_player::{PlayerContext, PlayerSettings, Scheduler};
+use tlink_protocol::Git;
 use tlink_server::{ServerConfig, build_state, router};
 use tlink_sources::{HttpClients, HttpSettings, Sources};
 use tokio::net::TcpListener;
@@ -51,6 +52,8 @@ async fn spawn_server() -> SocketAddr {
         lyrics:                 false,
         sponsorblock:           false,
         lavasearch:             false,
+        build_time:             1_700_000_000_000,
+        git:                    Git { branch: "main".into(), commit: "test123".into(), commit_time: 1_700_000_000_000 },
     };
 
     let state = build_state(config, sources, players);

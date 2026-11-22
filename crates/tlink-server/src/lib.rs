@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use parking_lot::Mutex;
 use tlink_player::PlayerContext;
-use tlink_protocol::{OutgoingMessage, PluginEntry};
+use tlink_protocol::{Git, OutgoingMessage, PluginEntry};
 use tlink_sources::Sources;
 use tracing::info;
 
@@ -37,6 +37,8 @@ pub struct ServerConfig {
     pub lyrics:                 bool,
     pub sponsorblock:           bool,
     pub lavasearch:             bool,
+    pub build_time:             i64,
+    pub git:                    Git,
 }
 
 pub struct StateInner {
