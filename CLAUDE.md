@@ -11,20 +11,20 @@ Standalone Discord audio node in Rust, wire compatible with Lavalink v4 (target:
 ## Commands
 
 - Build: `cargo build --release`
-- Test: `cargo test`, single test `cargo test -p <crate> <name>`
-- Lint: `cargo clippy --all-targets` (do not run `cargo fmt`, it breaks the aligned `=` style)
-- Run: `target/debug/tlink --config application.yml` (copy `application.example.yml` first; `application.yml` is gitignored)
+- Test: `cargo test --workspace` (plain `cargo test` only tests the root binary), single test `cargo test -p <crate> <name>`
+- Lint: `cargo clippy --workspace --all-targets` (do not run `cargo fmt`, it breaks the aligned `=` style)
+- Run: `cargo run --release -- --config application.yml` (copy `application.example.yml` first; `application.yml` is gitignored)
 - Live source probe: `cargo run -p tlink-sources --example probe -- <identifier>...`
 
 ## Layout
 
+- `src/`: the tlink binary (root package), `application.yml` loader with `LAVALINK_*` env overrides
 - `crates/tlink-protocol`: Lavalink v4 JSON types, Lavaplayer track codec
 - `crates/tlink-voice`: voice gateway v8, UDP, AEAD, DAVE, receive
 - `crates/tlink-audio`: decoder, resampler, timescale, filters, Opus encoder
 - `crates/tlink-sources`: source managers, HTTP/HLS streams, route planner, lyrics, SponsorBlock
 - `crates/tlink-player`: render workers, send scheduler, player API
 - `crates/tlink-server`: REST, WebSocket, sessions, stats, metrics
-- `crates/tlink`: binary, `application.yml` loader with `LAVALINK_*` env overrides
 - `graft/`: tool cache, not project code
 
 ## Traps
