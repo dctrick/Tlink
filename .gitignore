@@ -1,6 +1,7 @@
 /target
 /graft
 /logs
+/website
 *.log
 application.yml
 .ignore
