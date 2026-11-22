@@ -13,8 +13,9 @@ use tlink_player::{PlayerContext, PlayerSettings, Scheduler};
 use tlink_protocol::{Git, PluginEntry};
 use tlink_server::ServerConfig;
 use tlink_sources::sources::{
-    AppleMusicSource, BandcampSource, DeezerSource, HttpSource, LocalSource, SoundCloudSource, SpotifyConfig, SpotifySource, TwitchSource, VimeoSource, YoutubeConfig,
-    YoutubeSource, YtdlpConfig,
+    AppleMusicSource, BandcampSource, DeezerConfig, DeezerSource, FloweryTtsConfig, FloweryTtsSource, HttpSource, JioSaavnSource, LocalSource, QobuzSource,
+    SoundCloudSource, SpotifyConfig, SpotifySource, TidalSource, TwitchSource, VimeoSource, VkMusicSource, YandexMusicSource, YoutubeConfig, YoutubeSource,
+    YtdlpConfig,
 };
 use tlink_sources::{HttpClients, HttpSettings, IpBlock, RoutePlanner, RoutePlannerConfig, Sources, Strategy};
 use tracing::{error, info, warn};
@@ -179,7 +180,13 @@ fn build_sources(config: &AppConfig) -> Result<(Sources, Vec<PluginEntry>), Stri
         }
 
         if lavasrc.sources.deezer {
-            list.register(Arc::new(DeezerSource::new()));
+            let deezer = lavasrc.deezer.as_ref();
+
+            list.register(Arc::new(DeezerSource::with_config(DeezerConfig {
+                master_decryption_key: deezer.and_then(|deezer| deezer.master_decryption_key.clone()),
+                arl:                   deezer.and_then(|deezer| deezer.arl.clone()),
+                formats:               deezer.map(|deezer| deezer.formats.clone()).unwrap_or_default(),
+            })));
         }
 
         if lavasrc.sources.applemusic {
@@ -188,6 +195,47 @@ fn build_sources(config: &AppConfig) -> Result<(Sources, Vec<PluginEntry>), Stri
                 apple.map(|apple| apple.country_code.clone()).unwrap_or_else(|| "us".into()),
                 apple.and_then(|apple| apple.media_api_token.clone()),
             )));
+        }
+
+        if lavasrc.sources.jiosaavn {
+            list.register(Arc::new(JioSaavnSource::new()));
+        }
+
+        if lavasrc.sources.yandexmusic {
+            let yandex = lavasrc.yandex_music.as_ref().ok_or("plugins.lavasrc.sources.yandexmusic is on but plugins.lavasrc.yandexMusic is missing")?;
+            list.register(Arc::new(YandexMusicSource::new(yandex.access_token.clone())));
+        }
+
+        if lavasrc.sources.vkmusic {
+            let vk = lavasrc.vk_music.as_ref().ok_or("plugins.lavasrc.sources.vkmusic is on but plugins.lavasrc.vkMusic is missing")?;
+            list.register(Arc::new(VkMusicSource::new(vk.user_token.clone())));
+        }
+
+        if lavasrc.sources.tidal {
+            let tidal = lavasrc.tidal.as_ref();
+            list.register(Arc::new(TidalSource::new(
+                tidal.map(|tidal| tidal.country_code.clone()).unwrap_or_else(|| "US".into()),
+                tidal.map(|tidal| tidal.token.clone()).unwrap_or_else(|| "CzET4vdadNUFQ5JU".into()),
+            )));
+        }
+
+        if lavasrc.sources.qobuz {
+            let qobuz = lavasrc.qobuz.as_ref().ok_or("plugins.lavasrc.sources.qobuz is on but plugins.lavasrc.qobuz is missing")?;
+            list.register(Arc::new(QobuzSource::new(qobuz.app_id.clone(), qobuz.user_oauth_token.clone())));
+        }
+
+        if lavasrc.sources.flowerytts {
+            let tts = lavasrc.flowerytts.as_ref();
+            list.register(Arc::new(FloweryTtsSource::new(match tts {
+                Some(tts) => FloweryTtsConfig {
+                    voice:        tts.voice.clone(),
+                    translate:    tts.translate,
+                    silence:      tts.silence,
+                    speed:        tts.speed,
+                    audio_format: tts.audio_format.clone(),
+                },
+                None => FloweryTtsConfig::default(),
+            })));
         }
 
         plugins.push(PluginEntry { name: "lavasrc-plugin".into(), version: version.clone() });

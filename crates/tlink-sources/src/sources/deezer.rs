@@ -1,16 +1,34 @@
+use std::io::{self, Read, Seek, SeekFrom};
+
 use async_trait::async_trait;
+use blowfish::Blowfish;
+use blowfish::cipher::{BlockModeDecrypt, KeyIvInit};
+use md5::{Digest, Md5};
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use symphonia::core::io::MediaSource;
+use tlink_audio::MediaInput;
 use tlink_protocol::{DecodedTrack, JsonObject, LoadResult, Playlist, PlaylistInfo, Track, TrackInfo};
 
 use super::mirror::{MirrorExtras, mirror_track, open_mirrored};
 use super::search_collection;
+use crate::stream::{HttpRequestSpec, HttpStream};
 use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, strip_prefix};
 
-const API: &str = "https://api.deezer.com";
+const API: &str    = "https://api.deezer.com";
+const CHUNK: usize = 2_048;
+const IV: [u8; 8]  = [0, 1, 2, 3, 4, 5, 6, 7];
+
+#[derive(Debug, Clone, Default)]
+pub struct DeezerConfig {
+    pub master_decryption_key: Option<String>,
+    pub arl:                   Option<String>,
+    pub formats:               Vec<String>,
+}
 
 pub struct DeezerSource {
-    link: Regex,
+    config: DeezerConfig,
+    link:   Regex,
 }
 
 impl Default for DeezerSource {
@@ -21,7 +39,12 @@ impl Default for DeezerSource {
 
 impl DeezerSource {
     pub fn new() -> Self {
+        Self::with_config(DeezerConfig::default())
+    }
+
+    pub fn with_config(config: DeezerConfig) -> Self {
         Self {
+            config,
             link: Regex::new(r"^https?://(?:www\.)?deezer\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(track|album|playlist|artist)/(\d+)").expect("static regex"),
         }
     }
@@ -172,6 +195,13 @@ impl SourceManager for DeezerSource {
     }
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
+        if let (Some(arl), Some(master_key)) = (&self.config.arl, &self.config.master_decryption_key)
+            && !arl.is_empty()
+            && !master_key.is_empty()
+        {
+            return self.open_direct(sources, track, arl, master_key).await;
+        }
+
         open_mirrored(sources, track, start_ms).await
     }
 
@@ -250,4 +280,168 @@ impl SourceManager for DeezerSource {
 
 pub(crate) fn urlencode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+impl DeezerSource {
+    async fn open_direct(&self, sources: &Sources, track: &DecodedTrack, arl: &str, master_key: &str) -> Result<OpenedStream, SourceError> {
+        let cookie   = format!("arl={arl}");
+        let user_res = sources
+            .http
+            .send(false, |client| {
+                client
+                    .get("https://www.deezer.com/ajax/gw-light.php?method=deezer.getUserData&input=3&api_version=1.0&api_token=null")
+                    .header("Cookie", &cookie)
+                    .send()
+            })
+            .await?;
+
+        let user_status = user_res.status();
+        let user_body   = user_res.text().await?;
+
+        if !user_status.is_success() {
+            return Err(SourceError::Http { status: user_status.as_u16(), body: user_body.chars().take(300).collect() });
+        }
+
+        let user: Value   = serde_json::from_str(&user_body)?;
+        let api_token     = user.pointer("/results/checkForm").and_then(Value::as_str).ok_or_else(|| SourceError::Parse("deezer user data without checkForm".into()))?;
+        let license_token = user.pointer("/results/USER/OPTIONS/license_token").and_then(Value::as_str).ok_or_else(|| SourceError::Unavailable("deezer arl has no license_token".into()))?;
+
+        let list_url  = format!("https://www.deezer.com/ajax/gw-light.php?method=song.getListData&input=3&api_version=1.0&api_token={api_token}");
+        let list_body = json!({ "sng_ids": [track.info.identifier] });
+        let song_res  = sources
+            .http
+            .send(false, |client| client.post(&list_url).header("Cookie", &cookie).json(&list_body).send())
+            .await?;
+
+        let song: Value = serde_json::from_str(&song_res.text().await?)?;
+        let track_token = song.pointer("/results/data/0/TRACK_TOKEN").and_then(Value::as_str).ok_or_else(|| SourceError::Unavailable("deezer song has no TRACK_TOKEN".into()))?;
+
+        let formats: Vec<Value> = if self.config.formats.is_empty() {
+            vec![json!({ "cipher": "BF_CBC_STRIPE", "format": "MP3_128" })]
+        } else {
+            self.config.formats.iter().map(|format| json!({ "cipher": "BF_CBC_STRIPE", "format": format })).collect()
+        };
+
+        let media_body = json!({
+            "license_token": license_token,
+            "media": [{ "type": "FULL", "formats": formats }],
+            "track_tokens": [track_token],
+        });
+
+        let media_res = sources.http.send(false, |client| client.post("https://media.deezer.com/v1/get_url").json(&media_body).send()).await?;
+        let media: Value = serde_json::from_str(&media_res.text().await?)?;
+        let entry        = media.pointer("/data/0/media/0").ok_or_else(|| SourceError::Unavailable("deezer media api returned no stream".into()))?;
+        let stream_url   = entry.pointer("/sources/0/url").and_then(Value::as_str).ok_or_else(|| SourceError::Unavailable("deezer media entry has no url".into()))?;
+        let format       = entry.get("format").and_then(Value::as_str).unwrap_or("MP3_128");
+        let ext          = if format.starts_with("FLAC") { "flac" } else { "mp3" };
+
+        let key         = blowfish_key(&track.info.identifier, master_key)?;
+        let (stream, _) = HttpStream::open(sources.http.clone(), HttpRequestSpec::new(stream_url), 0).await?;
+        let decrypted   = DeezerDecryptStream::new(stream, key);
+
+        Ok(OpenedStream {
+            input:        MediaInput { source: Box::new(decrypted), extension: Some(ext.into()), mime: None },
+            starts_at_ms: 0,
+        })
+    }
+}
+
+fn blowfish_key(track_id: &str, master_key: &str) -> Result<[u8; 16], SourceError> {
+    let master = master_key.as_bytes();
+
+    if master.len() < 16 {
+        return Err(SourceError::Parse("deezer masterDecryptionKey must be at least 16 bytes".into()));
+    }
+
+    let digest = Md5::digest(track_id.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex_bytes   = hex.as_bytes();
+    let mut key     = [0u8; 16];
+
+    for index in 0..16 {
+        key[index] = hex_bytes[index] ^ hex_bytes[index + 16] ^ master[index];
+    }
+
+    Ok(key)
+}
+
+struct DeezerDecryptStream {
+    inner:       HttpStream,
+    key:         [u8; 16],
+    chunk_index: u64,
+    buffer:      Vec<u8>,
+    offset:      usize,
+    position:    u64,
+}
+
+impl DeezerDecryptStream {
+    fn new(inner: HttpStream, key: [u8; 16]) -> Self {
+        Self { inner, key, chunk_index: 0, buffer: Vec::new(), offset: 0, position: 0 }
+    }
+
+    fn fill_chunk(&mut self) -> io::Result<bool> {
+        self.buffer.clear();
+        self.offset = 0;
+        let mut raw = [0u8; CHUNK];
+        let mut got = 0usize;
+
+        while got < CHUNK {
+            match self.inner.read(&mut raw[got..])? {
+                0 => break,
+                read => got += read,
+            }
+        }
+
+        if got == 0 {
+            return Ok(false);
+        }
+
+        if got == CHUNK && self.chunk_index.is_multiple_of(3) {
+            let mut cipher = cbc::Decryptor::<Blowfish>::new_from_slices(&self.key, &IV).expect("valid blowfish key and iv");
+
+            for chunk in raw.as_chunks_mut::<8>().0 {
+                let mut block = blowfish::cipher::Array::from(*chunk);
+                cipher.decrypt_block(&mut block);
+                chunk.copy_from_slice(&block);
+            }
+        }
+
+        self.chunk_index += 1;
+        self.buffer.extend_from_slice(&raw[..got]);
+        Ok(true)
+    }
+}
+
+impl Read for DeezerDecryptStream {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.offset >= self.buffer.len() && !self.fill_chunk()? {
+            return Ok(0);
+        }
+
+        let count = (self.buffer.len() - self.offset).min(out.len());
+        out[..count].copy_from_slice(&self.buffer[self.offset..self.offset + count]);
+        self.offset   += count;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for DeezerDecryptStream {
+    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+        match target {
+            SeekFrom::Current(0) => Ok(self.position),
+            SeekFrom::Start(pos) if pos == self.position => Ok(self.position),
+            _ => Err(io::Error::new(io::ErrorKind::Unsupported, "deezer decrypted stream is not seekable")),
+        }
+    }
+}
+
+impl MediaSource for DeezerDecryptStream {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.inner.byte_len()
+    }
 }

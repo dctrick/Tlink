@@ -22,9 +22,15 @@ Tlink is early. The REST API, the websocket, sessions and resuming pass a Shouka
 | Source | Notes |
 |---|---|
 | YouTube | Videos, `ytsearch:`, `ytmsearch:`, playlists, mixes, live streams. Falls back to yt-dlp when YouTube caps a stream |
-| Spotify | Links and `spsearch:`, played through a YouTube match by ISRC, then by title |
-| Deezer | Links, `dzsearch:`, `dzisrc:`, played through a YouTube match |
+| Spotify | Links, `spsearch:`, and `sprec:`, played through a YouTube match by ISRC, then by title |
+| Deezer | Links, `dzsearch:`, `dzisrc:`, direct Blowfish playback when `arl` + `masterDecryptionKey` are set, otherwise mirrored to YouTube |
 | Apple Music | Links and `amsearch:`, played through a YouTube match |
+| JioSaavn | Links and `jssearch:`, played through a YouTube match |
+| Yandex Music | Links and `ymsearch:`, played through a YouTube match |
+| VK Music | Links and `vksearch:`, played through a YouTube match |
+| Tidal | Links and `tdsearch:`, played through a YouTube match |
+| Qobuz | Links and `qbsearch:`, played through a YouTube match |
+| Flowery TTS | `ftts://` text-to-speech streams |
 | Bandcamp | Tracks, albums, `bcsearch:` |
 | SoundCloud | Links and `scsearch:` load; playback is not working yet |
 | Twitch | Live channels, untested |

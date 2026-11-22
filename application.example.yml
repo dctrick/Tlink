@@ -68,12 +68,37 @@ plugins:
       spotify: false
       applemusic: false
       deezer: true
+      jiosaavn: false
+      yandexmusic: false
+      vkmusic: false
+      tidal: false
+      qobuz: false
+      flowerytts: false
     #spotify:
     #  clientId: ""
     #  clientSecret: ""
     #  countryCode: "US"
     #applemusic:
     #  countryCode: "us"
+    #deezer:
+    #  masterDecryptionKey: ""
+    #  arl: ""
+    #  formats: ["MP3_128"]
+    #yandexMusic:
+    #  accessToken: ""
+    #vkMusic:
+    #  userToken: ""
+    #tidal:
+    #  countryCode: "US"
+    #qobuz:
+    #  appId: ""
+    #  userOauthToken: ""
+    #flowerytts:
+    #  voice: "Salli"
+    #  translate: false
+    #  silence: 0
+    #  speed: 1.0
+    #  audioFormat: "mp3"
   lavalyrics:
     enabled: true
   sponsorblock:

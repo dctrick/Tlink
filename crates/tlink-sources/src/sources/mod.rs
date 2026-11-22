@@ -1,24 +1,36 @@
 mod applemusic;
 mod bandcamp;
 mod deezer;
+mod flowerytts;
 mod http;
+mod jiosaavn;
 mod local;
 mod mirror;
+mod qobuz;
 mod soundcloud;
 mod spotify;
+mod tidal;
 mod twitch;
 mod vimeo;
+mod vkmusic;
+mod yandexmusic;
 pub mod youtube;
 
 pub use applemusic::AppleMusicSource;
 pub use bandcamp::BandcampSource;
-pub use deezer::DeezerSource;
+pub use deezer::{DeezerConfig, DeezerSource};
+pub use flowerytts::{FloweryTtsConfig, FloweryTtsSource};
 pub use http::HttpSource;
+pub use jiosaavn::JioSaavnSource;
 pub use local::LocalSource;
+pub use qobuz::QobuzSource;
 pub use soundcloud::SoundCloudSource;
 pub use spotify::{SpotifyConfig, SpotifySource};
+pub use tidal::TidalSource;
 pub use twitch::TwitchSource;
 pub use vimeo::VimeoSource;
+pub use vkmusic::VkMusicSource;
+pub use yandexmusic::YandexMusicSource;
 pub use youtube::{YoutubeConfig, YoutubeSource, YtdlpConfig};
 
 use std::path::Path;

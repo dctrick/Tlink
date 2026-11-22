@@ -259,11 +259,17 @@ pub fn default_clients() -> Vec<String> {
 #[serde(rename_all = "camelCase")]
 pub struct LavaSrcPlugin {
     #[serde(default = "default_providers")]
-    pub providers:  Vec<String>,
+    pub providers:    Vec<String>,
     #[serde(default)]
-    pub sources:    LavaSrcSources,
-    pub spotify:    Option<SpotifyPlugin>,
-    pub applemusic: Option<AppleMusicPlugin>,
+    pub sources:      LavaSrcSources,
+    pub spotify:      Option<SpotifyPlugin>,
+    pub applemusic:   Option<AppleMusicPlugin>,
+    pub deezer:       Option<DeezerPlugin>,
+    pub yandex_music: Option<YandexMusicPlugin>,
+    pub vk_music:     Option<VkMusicPlugin>,
+    pub tidal:        Option<TidalPlugin>,
+    pub qobuz:        Option<QobuzPlugin>,
+    pub flowerytts:   Option<FloweryTtsPlugin>,
 }
 
 pub fn default_providers() -> Vec<String> {
@@ -273,11 +279,23 @@ pub fn default_providers() -> Vec<String> {
 #[derive(Debug, Default, Deserialize)]
 pub struct LavaSrcSources {
     #[serde(default)]
-    pub spotify:    bool,
+    pub spotify:     bool,
     #[serde(default)]
-    pub applemusic: bool,
+    pub applemusic:  bool,
     #[serde(default)]
-    pub deezer:     bool,
+    pub deezer:      bool,
+    #[serde(default)]
+    pub jiosaavn:    bool,
+    #[serde(default)]
+    pub yandexmusic: bool,
+    #[serde(default)]
+    pub vkmusic:     bool,
+    #[serde(default)]
+    pub tidal:       bool,
+    #[serde(default)]
+    pub qobuz:       bool,
+    #[serde(default)]
+    pub flowerytts:  bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -311,6 +329,74 @@ pub struct AppleMusicPlugin {
 
 fn default_country_lower() -> String {
     "us".into()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeezerPlugin {
+    pub master_decryption_key: Option<String>,
+    pub arl:                   Option<String>,
+    #[serde(default)]
+    pub formats:               Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YandexMusicPlugin {
+    pub access_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VkMusicPlugin {
+    pub user_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TidalPlugin {
+    #[serde(default = "default_country")]
+    pub country_code: String,
+    #[serde(default = "default_tidal_token")]
+    pub token:        String,
+}
+
+fn default_tidal_token() -> String {
+    "CzET4vdadNUFQ5JU".into()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QobuzPlugin {
+    pub app_id:           String,
+    pub user_oauth_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FloweryTtsPlugin {
+    #[serde(default = "default_flowery_voice")]
+    pub voice:        String,
+    #[serde(default)]
+    pub translate:    bool,
+    #[serde(default)]
+    pub silence:      u32,
+    #[serde(default = "default_flowery_speed")]
+    pub speed:        f32,
+    #[serde(default = "default_flowery_format")]
+    pub audio_format: String,
+}
+
+fn default_flowery_voice() -> String {
+    "Salli".into()
+}
+
+fn default_flowery_speed() -> f32 {
+    1.0
+}
+
+fn default_flowery_format() -> String {
+    "mp3".into()
 }
 
 #[derive(Debug, Default, Deserialize)]

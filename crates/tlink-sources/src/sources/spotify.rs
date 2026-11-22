@@ -88,6 +88,23 @@ impl SpotifySource {
         Ok(serde_json::from_str(&body)?)
     }
 
+    async fn get_recommendations(&self, sources: &Sources, url: &str) -> Result<Value, SourceError> {
+        let token    = self.token(sources).await?;
+        let response = sources.http.send(true, |client| client.get(url).bearer_auth(&token).send()).await?;
+        let status   = response.status();
+        let body     = response.text().await?;
+
+        if status.as_u16() == 403 || status.as_u16() == 404 {
+            return Err(SourceError::Unavailable(format!("spotify recommendations unavailable ({}): {}", status.as_u16(), body.chars().take(300).collect::<String>())));
+        }
+
+        if !status.is_success() {
+            return Err(SourceError::Http { status: status.as_u16(), body: body.chars().take(300).collect() });
+        }
+
+        Ok(serde_json::from_str(&body)?)
+    }
+
     async fn paged(&self, sources: &Sources, first: Value, limit: u32, album: Option<&Value>) -> Result<Vec<Track>, SourceError> {
         let mut page   = first;
         let mut tracks = Vec::new();
@@ -187,6 +204,13 @@ impl SourceManager for SpotifySource {
         if let Some(query) = strip_prefix(identifier, &["spsearch:"]) {
             let response = self.get(sources, &format!("{API}/search?q={}&type=track&limit=10&market={market}", urlencode(query)), true).await?;
             let tracks: Vec<Track> = response.pointer("/tracks/items").and_then(Value::as_array).into_iter().flatten().filter_map(|item| spotify_track(item, None)).collect();
+            return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
+        }
+
+        if let Some(params) = strip_prefix(identifier, &["sprec:"]) {
+            let url      = format!("{API}/recommendations?{params}&market={market}");
+            let response = self.get_recommendations(sources, &url).await?;
+            let tracks: Vec<Track> = response.get("tracks").and_then(Value::as_array).into_iter().flatten().filter_map(|item| spotify_track(item, None)).collect();
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
 
