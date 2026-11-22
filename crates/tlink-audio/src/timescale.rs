@@ -3,9 +3,15 @@ use tlink_protocol::Timescale;
 use crate::resample::{Resampler, ResamplingQuality};
 use crate::{CHANNELS, SAMPLE_RATE};
 
-const SEQUENCE: usize = 1_920;
-const OVERLAP: usize  = 384;
-const SEEK: usize     = 720;
+const OVERLAP: usize     = 384;
+const SEEK: usize        = 720;
+const COARSE_STEP: usize = 8;
+
+fn sequence_frames(tempo: f64) -> usize {
+    let ms     = (82.0 - 42.0 * (tempo - 0.5) / 1.5).clamp(40.0, 82.0);
+    let frames = (ms * f64::from(SAMPLE_RATE) / 1_000.0).round() as usize;
+    frames.max(OVERLAP * 2 + 1)
+}
 
 pub struct TimescaleStage {
     resampler:   Resampler,
@@ -89,7 +95,7 @@ impl Stretcher {
     fn new() -> Self {
         Self {
             tempo:    1.0,
-            input:    Vec::with_capacity((SEQUENCE + SEEK) * CHANNELS * 4),
+            input:    Vec::with_capacity((sequence_frames(0.5) + SEEK) * CHANNELS * 2),
             tail:     vec![0.0; OVERLAP * CHANNELS],
             skip_acc: 0.0,
             primed:   false,
@@ -105,9 +111,10 @@ impl Stretcher {
 
     fn process(&mut self, samples: &[f32], output: &mut Vec<f32>) {
         self.input.extend_from_slice(samples);
-        let nominal_skip = (SEQUENCE - OVERLAP) as f64 * self.tempo;
+        let sequence     = sequence_frames(self.tempo);
+        let nominal_skip = (sequence - OVERLAP) as f64 * self.tempo;
 
-        while self.input.len() / CHANNELS >= SEQUENCE + SEEK + OVERLAP {
+        while self.input.len() / CHANNELS >= sequence + SEEK + OVERLAP {
             let offset = if self.primed { self.best_offset() } else { 0 };
 
             for frame in 0..OVERLAP {
@@ -121,7 +128,7 @@ impl Stretcher {
             }
 
             let body_start = (offset + OVERLAP) * CHANNELS;
-            let body_end   = (offset + SEQUENCE - OVERLAP) * CHANNELS;
+            let body_end   = (offset + sequence - OVERLAP) * CHANNELS;
             output.extend_from_slice(&self.input[body_start..body_end]);
             self.tail.copy_from_slice(&self.input[body_end..body_end + OVERLAP * CHANNELS]);
             self.primed = true;
@@ -134,22 +141,40 @@ impl Stretcher {
         }
     }
 
+    fn correlation(&self, offset: usize, stride: usize) -> f32 {
+        let mut correlation = 0.0f32;
+        let mut energy      = 1e-9f32;
+
+        for frame in (0..OVERLAP).step_by(stride) {
+            let candidate = self.input[(offset + frame) * CHANNELS] + self.input[(offset + frame) * CHANNELS + 1];
+            let reference = self.tail[frame * CHANNELS] + self.tail[frame * CHANNELS + 1];
+            correlation  += candidate * reference;
+            energy       += candidate * candidate;
+        }
+
+        correlation / energy.sqrt()
+    }
+
     fn best_offset(&self) -> usize {
-        let mut best       = 0;
+        let mut coarse_best  = 0;
+        let mut coarse_score = f32::MIN;
+
+        for offset in (0..SEEK).step_by(COARSE_STEP) {
+            let score = self.correlation(offset, 4);
+
+            if score > coarse_score {
+                coarse_score = score;
+                coarse_best  = offset;
+            }
+        }
+
+        let start          = coarse_best.saturating_sub(COARSE_STEP);
+        let end            = (coarse_best + COARSE_STEP + 1).min(SEEK);
+        let mut best       = coarse_best;
         let mut best_score = f32::MIN;
 
-        for offset in 0..SEEK {
-            let mut correlation = 0.0f32;
-            let mut energy      = 1e-9f32;
-
-            for frame in (0..OVERLAP).step_by(4) {
-                let candidate = self.input[(offset + frame) * CHANNELS] + self.input[(offset + frame) * CHANNELS + 1];
-                let reference = self.tail[frame * CHANNELS] + self.tail[frame * CHANNELS + 1];
-                correlation  += candidate * reference;
-                energy       += candidate * candidate;
-            }
-
-            let score = correlation / energy.sqrt();
+        for offset in start..end {
+            let score = self.correlation(offset, 2);
 
             if score > best_score {
                 best_score = score;
@@ -185,5 +210,11 @@ mod tests {
         stage.process(&input, &mut output);
         let frames = output.len() / 2;
         assert!((23_900..=24_100).contains(&frames), "{frames}");
+    }
+
+    #[test]
+    fn sequence_scales_inversely_with_tempo() {
+        assert!(sequence_frames(0.5) > sequence_frames(1.0));
+        assert!(sequence_frames(1.0) > sequence_frames(2.0));
     }
 }
