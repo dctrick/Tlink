@@ -33,7 +33,7 @@ Tlink is early. The REST API, websocket, sessions, resuming, and Tlink extras pa
 | Flowery TTS | `ftts://` text-to-speech streams |
 | Bandcamp | Tracks, albums, `bcsearch:` |
 | SoundCloud | Links and `scsearch:` |
-| Twitch | Live channels, untested |
+| Twitch | Live channels |
 | Vimeo | Loads; playback is not working yet |
 | HTTP | Direct audio file URLs |
 | Local | Files on disk, off by default |
