@@ -15,44 +15,47 @@ pub const FILTER_NAMES: [&str; 10] = [
 const RATE: f32 = SAMPLE_RATE as f32;
 
 #[derive(Clone, Copy, Default)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: [f32; CHANNELS],
-    z2: [f32; CHANNELS],
+struct BandPass {
+    alpha: f32,
+    beta:  f32,
+    gamma: f32,
+    x1:    [f32; CHANNELS],
+    x2:    [f32; CHANNELS],
+    y1:    [f32; CHANNELS],
+    y2:    [f32; CHANNELS],
 }
 
-impl Biquad {
-    fn band_pass(frequency: f32, q: f32) -> Self {
-        let omega = TAU * frequency.min(RATE * 0.45) / RATE;
-        let alpha = omega.sin() / (2.0 * q);
-        let a0    = 1.0 + alpha;
+impl BandPass {
+    fn third_octave(frequency: f32) -> Self {
+        let ratio = 2.0f64.powf(1.0 / 3.0) - 2.0f64.powf(-1.0 / 3.0);
+        let bw    = f64::from(frequency) * ratio;
+        let t     = (std::f64::consts::PI * bw / f64::from(RATE)).tan();
+        let beta  = (1.0 - t) / (1.0 + t);
+        let alpha = (1.0 - beta) * 0.5;
+        let gamma = (1.0 + beta) * (std::f64::consts::TAU * f64::from(frequency) / f64::from(RATE)).cos();
 
         Self {
-            b0: alpha / a0,
-            b1: 0.0,
-            b2: -alpha / a0,
-            a1: -2.0 * omega.cos() / a0,
-            a2: (1.0 - alpha) / a0,
+            alpha: alpha as f32,
+            beta:  beta as f32,
+            gamma: gamma as f32,
             ..Self::default()
         }
     }
 
     #[inline]
     fn run(&mut self, channel: usize, input: f32) -> f32 {
-        let output         = self.b0 * input + self.z1[channel];
-        self.z1[channel]   = self.b1 * input - self.a1 * output + self.z2[channel];
-        self.z2[channel]   = self.b2 * input - self.a2 * output;
+        let output       = self.alpha * (input - self.x2[channel]) + self.gamma * self.y1[channel] - self.beta * self.y2[channel];
+        self.x2[channel] = self.x1[channel];
+        self.x1[channel] = input;
+        self.y2[channel] = self.y1[channel];
+        self.y1[channel] = output;
         output
     }
 }
 
 struct Equalizer {
     gains: [f32; 15],
-    bands: [Biquad; 15],
+    bands: [BandPass; 15],
 }
 
 impl Equalizer {
@@ -60,15 +63,14 @@ impl Equalizer {
         for pair in frame.as_chunks_mut::<CHANNELS>().0 {
             for (channel, sample) in pair.iter_mut().enumerate() {
                 let input      = *sample;
-                let mut output = input;
+                let mut result = input * 0.25;
 
                 for (band, gain) in self.bands.iter_mut().zip(self.gains) {
-                    if gain != 0.0 {
-                        output += band.run(channel, input) * gain * 4.0;
-                    }
+                    let filtered = band.run(channel, input);
+                    result      += filtered * gain;
                 }
 
-                *sample = output;
+                *sample = (result * 4.0).clamp(-1.0, 1.0);
             }
         }
     }
@@ -77,18 +79,31 @@ impl Equalizer {
 struct Karaoke {
     level:      f32,
     mono_level: f32,
-    band:       Biquad,
+    a:          f32,
+    b:          f32,
+    c:          f32,
+    y1:         f32,
+    y2:         f32,
 }
 
 impl Karaoke {
+    fn new(level: f32, mono_level: f32, filter_band: f32, filter_width: f32) -> Self {
+        let c = (-std::f64::consts::TAU * f64::from(filter_width) / f64::from(RATE)).exp();
+        let b = -4.0 * c / (1.0 + c) * (std::f64::consts::TAU * f64::from(filter_band) / f64::from(RATE)).cos();
+        let a = (1.0 - b * b / (4.0 * c)).max(0.0).sqrt() * (1.0 - c);
+
+        Self { level, mono_level, a: a as f32, b: b as f32, c: c as f32, y1: 0.0, y2: 0.0 }
+    }
+
     fn process(&mut self, frame: &mut [f32]) {
         for pair in frame.as_chunks_mut::<CHANNELS>().0 {
             let (left, right) = (pair[0], pair[1]);
-            let center        = (left + right) * 0.5;
-            let kept          = self.band.run(0, center) * self.mono_level;
-            let removed       = (center - kept) * self.level;
-            pair[0]           = left - removed;
-            pair[1]           = right - removed;
+            let y             = self.a * ((left + right) * 0.5) - self.b * self.y1 - self.c * self.y2;
+            self.y2           = self.y1;
+            self.y1           = y;
+            let kept          = y * self.mono_level * self.level;
+            pair[0]           = left - right * self.level + kept;
+            pair[1]           = right - left * self.level + kept;
         }
     }
 }
@@ -150,19 +165,19 @@ impl Vibrato {
 }
 
 struct Rotation {
-    hz:    f32,
-    phase: f32,
+    hz:    f64,
+    phase: f64,
 }
 
 impl Rotation {
     fn process(&mut self, frame: &mut [f32]) {
-        let increment = TAU * self.hz / RATE;
+        let increment = std::f64::consts::TAU * self.hz / f64::from(RATE);
 
         for pair in frame.as_chunks_mut::<CHANNELS>().0 {
-            let pan     = self.phase.sin();
-            pair[0]    *= (1.0 - pan) * 0.5 + 0.25;
-            pair[1]    *= (1.0 + pan) * 0.5 + 0.25;
-            self.phase  = (self.phase + increment) % TAU;
+            let sin     = self.phase.sin() as f32;
+            pair[0]    *= (sin + 1.0) * 0.5;
+            pair[1]    *= (-sin + 1.0) * 0.5;
+            self.phase += increment;
         }
     }
 }
@@ -271,17 +286,18 @@ impl FilterChain {
             }
 
             if gains.iter().any(|gain| *gain != 0.0) {
-                let bands = BAND_FREQUENCIES.map(|frequency| Biquad::band_pass(frequency, 1.6));
+                let bands = BAND_FREQUENCIES.map(BandPass::third_octave);
                 stages.push(Stage::Equalizer(Box::new(Equalizer { gains, bands })));
             }
         }
 
         if let Some(karaoke) = filters.karaoke {
-            stages.push(Stage::Karaoke(Karaoke {
-                level:      karaoke.level.unwrap_or(1.0),
-                mono_level: karaoke.mono_level.unwrap_or(1.0),
-                band:       Biquad::band_pass(karaoke.filter_band.unwrap_or(220.0), karaoke.filter_band.unwrap_or(220.0) / karaoke.filter_width.unwrap_or(100.0).max(1.0)),
-            }));
+            stages.push(Stage::Karaoke(Karaoke::new(
+                karaoke.level.unwrap_or(1.0),
+                karaoke.mono_level.unwrap_or(1.0),
+                karaoke.filter_band.unwrap_or(220.0),
+                karaoke.filter_width.unwrap_or(100.0).max(1.0),
+            )));
         }
 
         if let Some(tremolo) = filters.tremolo {
@@ -300,7 +316,7 @@ impl FilterChain {
         }
 
         if let Some(rotation) = filters.rotation {
-            stages.push(Stage::Rotation(Rotation { hz: rotation.rotation_hz.unwrap_or(0.0) as f32, phase: 0.0 }));
+            stages.push(Stage::Rotation(Rotation { hz: rotation.rotation_hz.unwrap_or(0.0), phase: 0.0 }));
         }
 
         if let Some(distortion) = filters.distortion {
@@ -376,14 +392,17 @@ impl FilterChain {
 }
 
 fn volume_curve(percent: u16) -> f32 {
-    let percent = f32::from(percent.min(1_000));
-    let unity   = (100.0f32 * 0.0079).tan();
-
-    if percent <= 150.0 {
-        return (percent * 0.0079).tan() / unity;
+    if percent == 100 {
+        return 1.0;
     }
 
-    (150.0f32 * 0.0079).tan() / unity * percent / 150.0
+    let clamped = f32::from(percent.min(1_000));
+
+    if clamped <= 150.0 {
+        return ((clamped * 0.0079).tan() * 10_000.0).trunc() / 10_000.0;
+    }
+
+    (24_621.0 * clamped / 150.0).trunc() / 10_000.0
 }
 
 #[inline]
@@ -398,7 +417,37 @@ fn soft_clip(sample: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tlink_protocol::{ChannelMix as ChannelMixModel, EqualizerBand};
+    use tlink_protocol::{ChannelMix as ChannelMixModel, EqualizerBand, Karaoke as KaraokeModel, Rotation as RotationModel};
+
+    fn sine_1khz(frames: usize, amplitude: f32) -> Vec<f32> {
+        let mut samples = Vec::with_capacity(frames * CHANNELS);
+
+        for index in 0..frames {
+            let value = amplitude * (TAU * 1_000.0 * index as f32 / RATE).sin();
+            samples.push(value);
+            samples.push(value);
+        }
+
+        samples
+    }
+
+    fn channel_rms(samples: &[f32], channel: usize) -> f32 {
+        let mut sum   = 0.0f64;
+        let mut count = 0usize;
+
+        for pair in samples.as_chunks::<CHANNELS>().0 {
+            let value = f64::from(pair[channel]);
+            sum      += value * value;
+            count    += 1;
+        }
+
+        (sum / count as f64).sqrt() as f32
+    }
+
+    fn assert_within_one_percent(actual: f32, expected: f32) {
+        let relative = (actual - expected).abs() / expected.abs().max(1e-6);
+        assert!(relative < 0.01, "expected {expected}, got {actual} (diff {:.3}%)", relative * 100.0);
+    }
 
     #[test]
     fn default_filters_at_full_volume_are_transparent() {
@@ -427,5 +476,76 @@ mod tests {
         let mut frame = [0.5f32, -0.25];
         chain.process(&mut frame);
         assert_eq!(frame, [-0.25, 0.5]);
+    }
+
+    #[test]
+    fn equalizer_1khz_matches_lavaplayer_gain() {
+        let input     = sine_1khz(4_800, 0.25);
+        let input_rms = channel_rms(&input[4_800..], 0);
+
+        let boost = Filters { equalizer: Some(vec![EqualizerBand { band: 8, gain: 0.25 }]), ..Filters::default() };
+        let mut boosted = input.clone();
+        FilterChain::new(&boost, 100).process(&mut boosted);
+        assert_within_one_percent(channel_rms(&boosted[4_800..], 0) / input_rms, 2.0);
+
+        let cut = Filters { equalizer: Some(vec![EqualizerBand { band: 8, gain: -0.25 }]), ..Filters::default() };
+        let mut muted = input;
+        FilterChain::new(&cut, 100).process(&mut muted);
+        assert!(channel_rms(&muted[4_800..], 0) / input_rms < 0.01);
+    }
+
+    #[test]
+    fn karaoke_1khz_matches_lavadsp_resonator() {
+        let input     = sine_1khz(9_600, 0.25);
+        let input_rms = channel_rms(&input[9_600..], 0);
+
+        let filters = Filters {
+            karaoke: Some(KaraokeModel {
+                level:        Some(1.0),
+                mono_level:   Some(1.0),
+                filter_band:  Some(1_000.0),
+                filter_width: Some(100.0),
+            }),
+            ..Filters::default()
+        };
+
+        let mut output = input;
+        FilterChain::new(&filters, 100).process(&mut output);
+
+        let c     = (-std::f64::consts::TAU * 100.0 / f64::from(RATE)).exp();
+        let b     = -4.0 * c / (1.0 + c) * (std::f64::consts::TAU * 1_000.0 / f64::from(RATE)).cos();
+        let a     = (1.0 - b * b / (4.0 * c)).sqrt() * (1.0 - c);
+        let omega = std::f64::consts::TAU * 1_000.0 / f64::from(RATE);
+        let re    = 1.0 + b * omega.cos() + c * (2.0 * omega).cos();
+        let im    = -b * omega.sin() - c * (2.0 * omega).sin();
+        let gain  = (a / (re * re + im * im).sqrt()) as f32;
+
+        assert_within_one_percent(channel_rms(&output[9_600..], 0) / input_rms, gain);
+    }
+
+    #[test]
+    fn rotation_1khz_matches_lavadsp_panning() {
+        let input     = sine_1khz(48_000, 0.25);
+        let input_rms = channel_rms(&input, 0);
+
+        let filters = Filters { rotation: Some(RotationModel { rotation_hz: Some(1.0) }), ..Filters::default() };
+        let mut output = input;
+        FilterChain::new(&filters, 100).process(&mut output);
+
+        let expected = (3.0f32 / 8.0).sqrt();
+        assert_within_one_percent(channel_rms(&output, 0) / input_rms, expected);
+        assert_within_one_percent(channel_rms(&output, 1) / input_rms, expected);
+    }
+
+    #[test]
+    fn volume_curve_1khz_matches_lavaplayer_formula() {
+        let input     = sine_1khz(4_800, 0.2);
+        let input_rms = channel_rms(&input, 0);
+
+        for (percent, expected) in [(50u16, 0.4169f32), (100, 1.0), (150, 2.4621), (200, 3.2828)] {
+            let mut output = input.clone();
+            FilterChain::new(&Filters::default(), percent).process(&mut output);
+            assert_within_one_percent(channel_rms(&output, 0) / input_rms, expected);
+        }
     }
 }
