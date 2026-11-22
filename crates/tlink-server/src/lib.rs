@@ -37,6 +37,7 @@ pub struct ServerConfig {
     pub lyrics:                 bool,
     pub sponsorblock:           bool,
     pub lavasearch:             bool,
+    pub log_requests:           bool,
     pub build_time:             i64,
     pub git:                    Git,
 }
@@ -103,12 +104,18 @@ pub fn router(state: AppState) -> Router {
         v4 = v4.route_service(path, get(stats::metrics).with_state(Arc::clone(&state)));
     }
 
-    Router::new()
+    let mut app = Router::new()
         .route("/version", get(rest::version))
         .nest("/v4", v4)
         .layer(middleware::from_fn(error_context))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), authorize))
-        .with_state(state)
+        .with_state(Arc::clone(&state));
+
+    if state.config.log_requests {
+        app = app.layer(tower_http::trace::TraceLayer::new_for_http());
+    }
+
+    app
 }
 
 async fn authorize(State(state): State<AppState>, request: Request, next: Next) -> Response {

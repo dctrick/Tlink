@@ -354,7 +354,22 @@ fn default_packet_loss() -> i32 {
 #[derive(Debug, Default, Deserialize)]
 pub struct LoggingSection {
     #[serde(default)]
-    pub level: HashMap<String, String>,
+    pub level:   HashMap<String, String>,
+    #[serde(default)]
+    pub file:    LoggingFile,
+    #[serde(default)]
+    pub request: LoggingRequest,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LoggingFile {
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LoggingRequest {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 pub fn load(path: &Path) -> Result<AppConfig, ConfigError> {

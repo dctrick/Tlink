@@ -18,7 +18,10 @@ use tlink_sources::sources::{
 };
 use tlink_sources::{HttpClients, HttpSettings, IpBlock, RoutePlanner, RoutePlannerConfig, Sources, Strategy};
 use tracing::{error, info, warn};
+use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use config::{AppConfig, YtdlpPlugin};
 
@@ -45,14 +48,30 @@ fn config_path() -> PathBuf {
     }
 }
 
-fn init_logging(config: &AppConfig) {
+fn init_logging(config: &AppConfig) -> Option<WorkerGuard> {
     let level  = config.logging.level.get("root").map(|level| level.to_lowercase());
     let filter = match std::env::var("RUST_LOG") {
         Ok(filter) => EnvFilter::new(filter),
         Err(_) => EnvFilter::new(format!("{},tlink=info", level.as_deref().unwrap_or("info"))),
     };
 
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    let file_path = config.logging.file.path.as_deref().filter(|path| !path.is_empty());
+
+    if let Some(directory) = file_path {
+        let appender        = tracing_appender::rolling::daily(directory, "tlink.log");
+        let (writer, guard) = tracing_appender::non_blocking(appender);
+
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer())
+            .with(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(writer))
+            .init();
+
+        return Some(guard);
+    }
+
+    tracing_subscriber::registry().with(filter).with(tracing_subscriber::fmt::layer()).init();
+    None
 }
 
 fn route_planner(config: &AppConfig) -> Result<Option<Arc<RoutePlanner>>, String> {
@@ -254,6 +273,7 @@ async fn run(config: AppConfig) -> Result<(), String> {
         lyrics,
         sponsorblock,
         lavasearch,
+        log_requests:           config.logging.request.enabled,
         build_time:             env!("TLINK_BUILD_TIME").parse::<i64>().expect("valid build time"),
         git:                    Git {
             branch:      env!("TLINK_GIT_BRANCH").to_owned(),
@@ -278,7 +298,7 @@ fn main() -> ExitCode {
         }
     };
 
-    init_logging(&config);
+    let _guard = init_logging(&config);
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("tlink-io").build() {
         Ok(runtime) => runtime,

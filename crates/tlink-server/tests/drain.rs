@@ -54,6 +54,7 @@ async fn spawn_server() -> SocketAddr {
         lyrics:                 false,
         sponsorblock:           false,
         lavasearch:             false,
+        log_requests:           false,
         build_time:             1_700_000_000_000,
         git:                    Git { branch: "main".into(), commit: "test123".into(), commit_time: 1_700_000_000_000 },
     };

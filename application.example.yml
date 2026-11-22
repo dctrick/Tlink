@@ -93,5 +93,9 @@ tlink:
   packetLossPercent: 5
 
 logging:
+  #file:
+  #  path: ./logs/
   level:
     root: INFO
+  request:
+    enabled: false
