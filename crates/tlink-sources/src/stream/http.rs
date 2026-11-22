@@ -10,8 +10,16 @@ use tokio::task::JoinHandle;
 
 use crate::{HttpClients, SourceError};
 
-const PREFETCH_CHUNKS: usize = 64;
-const MAX_RETRIES: u32       = 3;
+const MAX_RETRIES: u32 = 3;
+
+pub fn prefetch_chunks_for(buffer_duration_ms: i64) -> usize {
+    if buffer_duration_ms <= 0 {
+        return 1;
+    }
+
+    let clamped = buffer_duration_ms.max(40) as usize;
+    ((clamped * 64) / 400).clamp(1, 1024)
+}
 
 #[derive(Clone)]
 pub struct HttpRequestSpec {
@@ -99,7 +107,7 @@ async fn start_reader(http: HttpClients, spec: HttpRequestSpec, start: u64, know
     let icy_name     = headers.get("icy-name").and_then(|value| value.to_str().ok()).map(str::to_owned);
     let probe        = HttpProbe { length: total, seekable, content_type, icy_name };
 
-    let (sender, receiver) = mpsc::channel(PREFETCH_CHUNKS);
+    let (sender, receiver) = mpsc::channel(http.prefetch_chunks());
 
     let task = tokio::spawn(async move {
         let mut response = response;
@@ -271,5 +279,39 @@ impl MediaSource for HttpStream {
 
     fn byte_len(&self) -> Option<u64> {
         self.length
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::HttpSettings;
+
+    #[test]
+    fn buffer_duration_controls_prefetch_channel_capacity() {
+        assert_eq!(prefetch_chunks_for(-100), 1);
+        assert_eq!(prefetch_chunks_for(0), 1);
+        assert_eq!(prefetch_chunks_for(10), prefetch_chunks_for(40));
+        assert_eq!(prefetch_chunks_for(400), 64);
+        assert_eq!(prefetch_chunks_for(800), 128);
+
+        let small = HttpClients::new(
+            HttpSettings { proxy: None, connect_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), buffer_duration_ms: 40 },
+            None,
+        )
+        .unwrap();
+
+        let large = HttpClients::new(
+            HttpSettings { proxy: None, connect_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), buffer_duration_ms: 800 },
+            None,
+        )
+        .unwrap();
+
+        let (small_tx, _) = mpsc::channel::<Result<Bytes, SourceError>>(small.prefetch_chunks());
+        let (large_tx, _) = mpsc::channel::<Result<Bytes, SourceError>>(large.prefetch_chunks());
+        assert_eq!(small_tx.max_capacity(), 6);
+        assert_eq!(large_tx.max_capacity(), 128);
     }
 }

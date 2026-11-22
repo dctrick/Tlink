@@ -66,6 +66,8 @@ pub struct LavalinkServer {
     pub sources:                             SourcesToggle,
     #[serde(default)]
     pub filters:                             HashMap<String, bool>,
+    #[serde(default = "default_buffer_duration")]
+    pub buffer_duration_ms:                  i64,
     #[serde(default = "default_frame_buffer")]
     pub frame_buffer_duration_ms:            u64,
     #[serde(default = "default_quality")]
@@ -88,6 +90,10 @@ pub struct LavalinkServer {
     pub http_config:                         Option<HttpConfig>,
     #[serde(default)]
     pub timeouts:                            Timeouts,
+}
+
+fn default_buffer_duration() -> i64 {
+    400
 }
 
 fn default_frame_buffer() -> u64 {

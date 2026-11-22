@@ -94,9 +94,10 @@ fn proxy(config: &AppConfig) -> Option<String> {
 fn build_sources(config: &AppConfig) -> Result<(Sources, Vec<PluginEntry>), String> {
     let server   = &config.lavalink.server;
     let settings = HttpSettings {
-        proxy:           proxy(config),
-        connect_timeout: Duration::from_millis(server.timeouts.connect_timeout_ms),
-        read_timeout:    Duration::from_millis(server.timeouts.socket_timeout_ms),
+        proxy:              proxy(config),
+        connect_timeout:    Duration::from_millis(server.timeouts.connect_timeout_ms),
+        read_timeout:       Duration::from_millis(server.timeouts.socket_timeout_ms),
+        buffer_duration_ms: server.buffer_duration_ms,
     };
 
     let clients   = HttpClients::new(settings, route_planner(config)?).map_err(|error| error.to_string())?;

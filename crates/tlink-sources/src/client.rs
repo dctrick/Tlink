@@ -19,6 +19,7 @@ pub struct HttpSettings {
     pub proxy:              Option<String>,
     pub connect_timeout:    Duration,
     pub read_timeout:       Duration,
+    pub buffer_duration_ms: i64,
 }
 
 #[derive(Clone)]
@@ -37,6 +38,10 @@ impl HttpClients {
 
     pub fn planner(&self) -> Option<&Arc<RoutePlanner>> {
         self.planner.as_ref()
+    }
+
+    pub fn prefetch_chunks(&self) -> usize {
+        crate::stream::prefetch_chunks_for(self.settings.buffer_duration_ms)
     }
 
     pub fn default_client(&self) -> Client {

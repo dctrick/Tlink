@@ -18,9 +18,10 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 async fn spawn_server() -> SocketAddr {
     let settings = HttpSettings {
-        proxy:           None,
-        connect_timeout: Duration::from_secs(5),
-        read_timeout:    Duration::from_secs(5),
+        proxy:              None,
+        connect_timeout:    Duration::from_secs(5),
+        read_timeout:       Duration::from_secs(5),
+        buffer_duration_ms: 400,
     };
 
     let clients = HttpClients::new(settings, None).expect("http clients build");
