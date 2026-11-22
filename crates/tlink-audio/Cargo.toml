@@ -6,3 +6,8 @@ license.workspace      = true
 rust-version.workspace = true
 
 [dependencies]
+opus           = { workspace = true }
+symphonia      = { workspace = true }
+thiserror      = { workspace = true }
+tlink-protocol = { workspace = true }
+tracing        = { workspace = true }
