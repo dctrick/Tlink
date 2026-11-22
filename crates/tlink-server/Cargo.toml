@@ -6,3 +6,15 @@ license.workspace      = true
 rust-version.workspace = true
 
 [dependencies]
+axum           = { workspace = true }
+futures-util   = { workspace = true }
+parking_lot    = { workspace = true }
+rand           = { workspace = true }
+serde          = { workspace = true }
+serde_json     = { workspace = true }
+sysinfo        = { workspace = true }
+tlink-player   = { workspace = true }
+tlink-protocol = { workspace = true }
+tlink-sources  = { workspace = true }
+tokio          = { workspace = true }
+tracing        = { workspace = true }

@@ -590,7 +590,7 @@ impl Worker {
 
         for (id, reason, message) in ended {
             self.layers.retain(|layer| layer.id != id);
-            let _ = self.emit(Frame::Event(PlayerEvent::LayerEnd { id, reason, message }));
+            let _ = self.emit(Frame::Event(Box::new(PlayerEvent::LayerEnd { id, reason, message })));
         }
     }
 }

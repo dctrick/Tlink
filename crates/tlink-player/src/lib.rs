@@ -157,6 +157,12 @@ impl Player {
         }
     }
 
+    pub fn set_user_data(&self, user_data: tlink_protocol::JsonObject) {
+        if let Some(track) = self.shared.feed.lock().as_mut().and_then(|feed| feed.track.as_mut()) {
+            track.user_data = user_data;
+        }
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.shared.paused.store(paused, Ordering::Relaxed);
     }

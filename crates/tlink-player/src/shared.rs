@@ -15,7 +15,7 @@ pub enum Frame {
     TrackStarted { track: Box<Track> },
     TrackFinished { track: Box<Track>, reason: TrackEndReason },
     TrackFailed { track: Box<Track>, exception: Exception },
-    Event(PlayerEvent),
+    Event(Box<PlayerEvent>),
 }
 
 pub struct Feed {
@@ -156,7 +156,7 @@ impl PlayerShared {
 
                     self.emit(PlayerEvent::TrackEnd { track: *track, reason: TrackEndReason::LoadFailed });
                 }
-                Ok(Frame::Event(event)) => self.emit(event),
+                Ok(Frame::Event(event)) => self.emit(*event),
                 Err(TryRecvError::Empty) => {
                     if let Some(track) = &feed.track {
                         let starved = self.starved_ms.fetch_add(20, Ordering::Relaxed) + 20;

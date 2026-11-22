@@ -369,8 +369,8 @@ pub enum OutgoingMessage {
     Ready { resumed: bool, session_id: String },
     #[serde(rename_all = "camelCase")]
     PlayerUpdate { guild_id: String, state: PlayerState },
-    Stats(Stats),
-    Event(Event),
+    Stats(Box<Stats>),
+    Event(Box<Event>),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -447,12 +447,12 @@ mod tests {
 
     #[test]
     fn event_serializes_with_op_and_type() {
-        let message = OutgoingMessage::Event(Event::WebSocketClosedEvent {
+        let message = OutgoingMessage::Event(Box::new(Event::WebSocketClosedEvent {
             guild_id:  "1".into(),
             code:      4006,
             reason:    "Session invalid".into(),
             by_remote: true,
-        });
+        }));
         let json = serde_json::to_value(message).unwrap();
         assert_eq!(json["op"], "event");
         assert_eq!(json["type"], "WebSocketClosedEvent");

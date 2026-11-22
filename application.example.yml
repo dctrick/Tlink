@@ -1,0 +1,91 @@
+server:
+  port: 2333
+  address: 0.0.0.0
+
+lavalink:
+  server:
+    password: "youshallnotpass"
+    sources:
+      youtube: true
+      bandcamp: true
+      soundcloud: true
+      twitch: true
+      vimeo: true
+      http: true
+      local: false
+    filters:
+      volume: true
+      equalizer: true
+      karaoke: true
+      timescale: true
+      tremolo: true
+      vibrato: true
+      distortion: true
+      rotation: true
+      channelMix: true
+      lowPass: true
+    frameBufferDurationMs: 100
+    opusEncodingQuality: 10
+    resamplingQuality: MEDIUM
+    trackStuckThresholdMs: 10000
+    youtubePlaylistLoadLimit: 6
+    playerUpdateInterval: 5
+    youtubeSearchEnabled: true
+    soundcloudSearchEnabled: true
+    soundcloudFilterOutPreviewTracks: false
+    #ratelimit:
+    #  ipBlocks: ["1.0.0.0/8", "2001:db8::/48"]
+    #  excludedIps: []
+    #  strategy: "RotateOnBan"
+    #  searchTriggersFail: true
+    #  retryLimit: -1
+    #httpConfig:
+    #  proxyHost: "localhost"
+    #  proxyPort: 3128
+    timeouts:
+      connectTimeoutMs: 10000
+      socketTimeoutMs: 10000
+
+plugins:
+  youtube:
+    enabled: true
+    clients: ["IOS", "ANDROID", "ANDROID_VR"]
+    allowDirectVideoIds: true
+    #poToken: ""
+    #visitorData: ""
+    #potProvider: "http://127.0.0.1:4416"
+  lavasrc:
+    providers:
+      - "ytsearch:\"%ISRC%\""
+      - "ytsearch:%QUERY%"
+    sources:
+      spotify: false
+      applemusic: false
+      deezer: true
+    #spotify:
+    #  clientId: ""
+    #  clientSecret: ""
+    #  countryCode: "US"
+    #applemusic:
+    #  countryCode: "us"
+  lavalyrics:
+    enabled: true
+  sponsorblock:
+    enabled: true
+  lavasearch:
+    enabled: true
+
+metrics:
+  prometheus:
+    enabled: true
+    endpoint: /metrics
+
+tlink:
+  voiceReceive: false
+  #sendThreads: 2
+  #opusBitrate: 128000
+  packetLossPercent: 5
+
+logging:
+  level:
+    root: INFO
