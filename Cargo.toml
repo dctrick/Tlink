@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members  = ["crates/*"]
+
+[workspace.package]
+version      = "0.1.0"
+edition      = "2024"
+license      = "MIT"
+repository   = "https://github.com/dctrick/Tlink"
+rust-version = "1.90"
+
+[workspace.dependencies]
+tlink-protocol = { path = "crates/tlink-protocol" }
+tlink-voice    = { path = "crates/tlink-voice" }
+tlink-audio    = { path = "crates/tlink-audio" }
+tlink-sources  = { path = "crates/tlink-sources" }
+tlink-player   = { path = "crates/tlink-player" }
+tlink-server   = { path = "crates/tlink-server" }
+
+aes-gcm            = "0.11"
+async-trait        = "0.1"
+axum               = { version = "0.8", features = ["ws", "macros"] }
+base64             = "0.23"
+bytes              = "1"
+chacha20poly1305   = "0.11"
+crossbeam-channel  = "0.5"
+davey              = "0.2"
+futures-util       = "0.3"
+opus               = "0.4"
+parking_lot        = "0.13"
+rand               = "0.10"
+regex              = "1"
+reqwest            = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "gzip", "brotli", "http2", "cookies"] }
+rubato             = "5"
+serde              = { version = "1", features = ["derive"] }
+serde_json         = "1"
+serde_yaml_ng      = "0.10"
+symphonia          = { version = "0.6", features = ["all"] }
+sysinfo            = "0.40"
+thiserror          = "2"
+tokio              = { version = "1.54", features = ["full"] }
+tokio-tungstenite  = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url                = "2"
+
+[profile.release]
+lto           = "fat"
+codegen-units = 1
+panic         = "abort"
+strip         = true
