@@ -5,7 +5,8 @@ use tlink_protocol::{DecodedTrack, JsonObject, LoadResult, Playlist, PlaylistInf
 
 use super::deezer::urlencode;
 use super::mirror::{MirrorExtras, mirror_track, open_mirrored};
-use crate::{OpenedStream, SourceError, SourceManager, Sources, strip_prefix};
+use super::search_collection;
+use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, strip_prefix};
 
 const API: &str = "https://www.jiosaavn.com/api.php";
 
@@ -142,6 +143,72 @@ impl SourceManager for JioSaavnSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         open_mirrored(sources, track, start_ms).await
+    }
+
+    async fn search(&self, sources: &Sources, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        let Some(query) = strip_prefix(query, &["jssearch:"]) else {
+            return Ok(None);
+        };
+
+        let encoded    = urlencode(query);
+        let mut result = SearchResult::default();
+
+        if types.track {
+            let response  = self.get(sources, &format!("__call=search.getResults&q={encoded}&p=1&n=10"), true).await?;
+            result.tracks = response.get("results").and_then(Value::as_array).into_iter().flatten().filter_map(saavn_track).collect();
+        }
+
+        if types.album {
+            let response  = self.get(sources, &format!("__call=search.getAlbumResults&q={encoded}&p=1&n=10"), true).await?;
+            result.albums = response
+                .get("results")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = clean_entities(item.get("title")?.as_str()?);
+                    let url     = item.get("perma_url").and_then(Value::as_str).map(str::to_owned);
+                    let artwork = item.get("image").and_then(Value::as_str).map(|url| url.replace("150x150", "500x500"));
+                    let author  = item.get("subtitle").and_then(Value::as_str).map(clean_entities);
+                    Some(search_collection(name, "album", url, artwork, author, 0))
+                })
+                .collect();
+        }
+
+        if types.artist {
+            let response   = self.get(sources, &format!("__call=search.getArtistResults&q={encoded}&p=1&n=10"), true).await?;
+            result.artists = response
+                .get("results")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = clean_entities(item.get("name")?.as_str()?);
+                    let url     = item.get("perma_url").and_then(Value::as_str).map(str::to_owned);
+                    let artwork = item.get("image").and_then(Value::as_str).map(|url| url.replace("150x150", "500x500"));
+                    Some(search_collection(name.clone(), "artist", url, artwork, Some(name), 0))
+                })
+                .collect();
+        }
+
+        if types.playlist {
+            let response     = self.get(sources, &format!("__call=search.getPlaylistResults&q={encoded}&p=1&n=10"), true).await?;
+            result.playlists = response
+                .get("results")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name    = clean_entities(item.get("title")?.as_str()?);
+                    let url     = item.get("perma_url").and_then(Value::as_str).map(str::to_owned);
+                    let artwork = item.get("image").and_then(Value::as_str).map(|url| url.replace("150x150", "500x500"));
+                    let author  = item.get("subtitle").and_then(Value::as_str).map(clean_entities);
+                    Some(search_collection(name, "playlist", url, artwork, author, 0))
+                })
+                .collect();
+        }
+
+        Ok(Some(result))
     }
 
     fn plugin_info(&self, track: &DecodedTrack) -> JsonObject {

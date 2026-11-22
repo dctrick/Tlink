@@ -5,7 +5,8 @@ use tlink_protocol::{DecodedTrack, JsonObject, LoadResult, Playlist, PlaylistInf
 
 use super::deezer::urlencode;
 use super::mirror::{MirrorExtras, mirror_track, open_mirrored};
-use crate::{OpenedStream, SourceError, SourceManager, Sources, strip_prefix};
+use super::search_collection;
+use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, strip_prefix};
 
 const API: &str = "https://api.tidal.com/v1";
 
@@ -146,6 +147,90 @@ impl SourceManager for TidalSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         open_mirrored(sources, track, start_ms).await
+    }
+
+    async fn search(&self, sources: &Sources, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        let Some(query) = strip_prefix(query, &["tdsearch:"]) else {
+            return Ok(None);
+        };
+
+        let mut wanted = Vec::new();
+
+        if types.track {
+            wanted.push("TRACKS");
+        }
+
+        if types.album {
+            wanted.push("ALBUMS");
+        }
+
+        if types.artist {
+            wanted.push("ARTISTS");
+        }
+
+        if types.playlist {
+            wanted.push("PLAYLISTS");
+        }
+
+        let mut result = SearchResult::default();
+
+        if wanted.is_empty() {
+            return Ok(Some(result));
+        }
+
+        let response = self.get(sources, &format!("/search?query={}&types={}&limit=10", urlencode(query), wanted.join(",")), true).await?;
+
+        if types.track {
+            result.tracks = response.pointer("/tracks/items").and_then(Value::as_array).into_iter().flatten().filter_map(tidal_track).collect();
+        }
+
+        if types.album {
+            result.albums = response
+                .pointer("/albums/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name   = item.get("title")?.as_str()?.to_owned();
+                    let url    = item.get("url").and_then(Value::as_str).map(str::to_owned);
+                    let author = item.pointer("/artist/name").and_then(Value::as_str).map(str::to_owned);
+                    let total  = item.get("numberOfTracks").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "album", url, cover(item.get("cover").and_then(Value::as_str)), author, total))
+                })
+                .collect();
+        }
+
+        if types.artist {
+            result.artists = response
+                .pointer("/artists/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.to_owned();
+                    let url  = item.get("url").and_then(Value::as_str).map(str::to_owned);
+                    Some(search_collection(name.clone(), "artist", url, cover(item.get("picture").and_then(Value::as_str)), Some(name), 0))
+                })
+                .collect();
+        }
+
+        if types.playlist {
+            result.playlists = response
+                .pointer("/playlists/items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let name   = item.get("title")?.as_str()?.to_owned();
+                    let url    = item.get("url").and_then(Value::as_str).map(str::to_owned);
+                    let author = item.pointer("/creator/name").and_then(Value::as_str).map(str::to_owned);
+                    let total  = item.get("numberOfTracks").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "playlist", url, cover(item.get("squareImage").and_then(Value::as_str)), author, total))
+                })
+                .collect();
+        }
+
+        Ok(Some(result))
     }
 
     fn plugin_info(&self, track: &DecodedTrack) -> JsonObject {

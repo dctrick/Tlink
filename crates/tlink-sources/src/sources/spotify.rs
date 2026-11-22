@@ -214,6 +214,13 @@ impl SourceManager for SpotifySource {
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
 
+        if let Some(isrc) = strip_prefix(identifier, &["spisrc:"]) {
+            let url      = format!("{API}/search?q=isrc:{}&type=track&limit=1&market={market}", urlencode(isrc));
+            let response = self.get(sources, &url, false).await?;
+            let track    = response.pointer("/tracks/items/0").and_then(|item| spotify_track(item, None));
+            return Ok(Some(track.map(LoadResult::Track).unwrap_or(LoadResult::Empty(None))));
+        }
+
         let Some(captures) = self.link.captures(identifier) else {
             return Ok(None);
         };

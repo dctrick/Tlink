@@ -6,7 +6,8 @@ use tokio::sync::Mutex;
 
 use super::deezer::urlencode;
 use super::mirror::{MirrorExtras, mirror_track, open_mirrored};
-use crate::{OpenedStream, SourceError, SourceManager, Sources, strip_prefix};
+use super::search_collection;
+use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, strip_prefix};
 
 const API: &str = "https://amp-api.music.apple.com/v1/catalog";
 
@@ -158,6 +159,13 @@ impl SourceManager for AppleMusicSource {
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
 
+        if let Some(isrc) = strip_prefix(identifier, &["amisrc:"]) {
+            let url      = format!("{API}/{}/songs?filter[isrc]={}", self.storefront, urlencode(isrc));
+            let response = self.get(sources, &url, false).await?;
+            let track    = response.pointer("/data/0").and_then(song_track);
+            return Ok(Some(track.map(LoadResult::Track).unwrap_or(LoadResult::Empty(None))));
+        }
+
         let Some(captures) = self.link.captures(identifier) else {
             return Ok(None);
         };
@@ -199,6 +207,93 @@ impl SourceManager for AppleMusicSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         open_mirrored(sources, track, start_ms).await
+    }
+
+    async fn search(&self, sources: &Sources, query: &str, types: SearchTypes) -> Result<Option<SearchResult>, SourceError> {
+        let Some(query) = strip_prefix(query, &["amsearch:"]) else {
+            return Ok(None);
+        };
+
+        let mut wanted = Vec::new();
+
+        if types.track {
+            wanted.push("songs");
+        }
+
+        if types.album {
+            wanted.push("albums");
+        }
+
+        if types.artist {
+            wanted.push("artists");
+        }
+
+        if types.playlist {
+            wanted.push("playlists");
+        }
+
+        let mut result = SearchResult::default();
+
+        if wanted.is_empty() {
+            return Ok(Some(result));
+        }
+
+        let url      = format!("{API}/{}/search?term={}&types={}&limit=10", self.storefront, urlencode(query), wanted.join(","));
+        let response = self.get(sources, &url, true).await?;
+
+        if types.track {
+            result.tracks = response.pointer("/results/songs/data").and_then(Value::as_array).into_iter().flatten().filter_map(song_track).collect();
+        }
+
+        if types.album {
+            result.albums = response
+                .pointer("/results/albums/data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let attrs  = item.get("attributes")?;
+                    let name   = attrs.get("name")?.as_str()?.to_owned();
+                    let url    = attrs.get("url").and_then(Value::as_str).map(str::to_owned);
+                    let author = attrs.get("artistName").and_then(Value::as_str).map(str::to_owned);
+                    let total  = attrs.get("trackCount").and_then(Value::as_u64).unwrap_or(0);
+                    Some(search_collection(name, "album", url, artwork(attrs), author, total))
+                })
+                .collect();
+        }
+
+        if types.artist {
+            result.artists = response
+                .pointer("/results/artists/data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let attrs = item.get("attributes")?;
+                    let name  = attrs.get("name")?.as_str()?.to_owned();
+                    let url   = attrs.get("url").and_then(Value::as_str).map(str::to_owned);
+                    Some(search_collection(name.clone(), "artist", url, artwork(attrs), Some(name), 0))
+                })
+                .collect();
+        }
+
+        if types.playlist {
+            result.playlists = response
+                .pointer("/results/playlists/data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let attrs  = item.get("attributes")?;
+                    let name   = attrs.get("name")?.as_str()?.to_owned();
+                    let url    = attrs.get("url").and_then(Value::as_str).map(str::to_owned);
+                    let author = attrs.get("curatorName").and_then(Value::as_str).map(str::to_owned);
+                    Some(search_collection(name, "playlist", url, artwork(attrs), author, 0))
+                })
+                .collect();
+        }
+
+        Ok(Some(result))
     }
 
     fn plugin_info(&self, track: &DecodedTrack) -> JsonObject {

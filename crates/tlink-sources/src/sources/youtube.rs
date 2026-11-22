@@ -11,9 +11,10 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use url::Url;
 
+use super::deezer::urlencode;
 use super::search_collection;
 use crate::stream::{HlsStream, HttpRequestSpec, HttpStream, ProcessStream};
-use crate::{OpenedStream, SearchResult, SearchTypes, SourceError, SourceManager, Sources, make_track, strip_prefix};
+use crate::{OpenedStream, SearchResult, SearchText, SearchTypes, SourceError, SourceManager, Sources, make_track, strip_prefix};
 
 const WEB_VERSION: &str       = "2.20251120.01.00";
 const REMIX_VERSION: &str     = "1.20251117.01.00";
@@ -484,26 +485,45 @@ impl SourceManager for YoutubeSource {
             return Ok(None);
         }
 
-        let response   = self.innertube(sources, "search", music, json!({ "query": query })).await?;
         let mut result = SearchResult::default();
 
-        if types.track {
-            result.tracks = if music {
-                find_all(&response, "musicResponsiveListItemRenderer").into_iter().filter_map(music_item_track).collect()
-            } else {
-                let mut tracks: Vec<Track> = find_all(&response, "videoRenderer").into_iter().filter_map(search_item_track).collect();
-                tracks.extend(find_all(&response, "lockupViewModel").into_iter().filter_map(lockup_track));
-                tracks
-            };
+        if types.track || types.album || types.artist || types.playlist {
+            let response = self.innertube(sources, "search", music, json!({ "query": query })).await?;
+
+            if types.track {
+                result.tracks = if music {
+                    find_all(&response, "musicResponsiveListItemRenderer").into_iter().filter_map(music_item_track).collect()
+                } else {
+                    let mut tracks: Vec<Track> = find_all(&response, "videoRenderer").into_iter().filter_map(search_item_track).collect();
+                    tracks.extend(find_all(&response, "lockupViewModel").into_iter().filter_map(lockup_track));
+                    tracks
+                };
+            }
+
+            if types.playlist {
+                result.playlists.extend(find_all(&response, "playlistRenderer").into_iter().filter_map(search_playlist));
+                result.playlists.extend(find_all(&response, "lockupViewModel").into_iter().filter_map(lockup_playlist));
+            }
+
+            if types.artist {
+                result.artists.extend(find_all(&response, "channelRenderer").into_iter().filter_map(search_channel));
+            }
         }
 
-        if types.playlist {
-            result.playlists.extend(find_all(&response, "playlistRenderer").into_iter().filter_map(search_playlist));
-            result.playlists.extend(find_all(&response, "lockupViewModel").into_iter().filter_map(lockup_playlist));
-        }
+        if types.text {
+            let url      = format!("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={}", urlencode(query));
+            let response = sources.http.send(true, |client| client.get(&url).send()).await?;
 
-        if types.artist {
-            result.artists.extend(find_all(&response, "channelRenderer").into_iter().filter_map(search_channel));
+            if response.status().is_success()
+                && let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(&response.text().await?)
+                && let Some(suggestions) = parts.get(1).and_then(Value::as_array)
+            {
+                result.texts = suggestions
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|text| SearchText { text: text.to_owned(), plugin: Map::new() })
+                    .collect();
+            }
         }
 
         Ok(Some(result))
