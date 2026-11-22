@@ -310,26 +310,36 @@ pub struct LyricsQuery {
     skip_track_source:  bool,
 }
 
-pub async fn lyrics(State(state): State<AppState>, Query(query): Query<LyricsQuery>) -> ApiResult<Response> {
-    let _       = query.skip_track_source;
-    let (_, decoded) = decode(&state, &query.track, JsonObject::new())?;
-    lyrics_response(&state, &decoded).await
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipTrackSourceQuery {
+    #[serde(default)]
+    skip_track_source: bool,
 }
 
-pub async fn player_lyrics(State(state): State<AppState>, Path((session_id, guild_id)): Path<(String, String)>) -> ApiResult<Response> {
+pub async fn lyrics(State(state): State<AppState>, Query(query): Query<LyricsQuery>) -> ApiResult<Response> {
+    let (_, decoded) = decode(&state, &query.track, JsonObject::new())?;
+    lyrics_response(&state, &decoded, query.skip_track_source).await
+}
+
+pub async fn player_lyrics(
+    State(state): State<AppState>,
+    Path((session_id, guild_id)): Path<(String, String)>,
+    Query(query): Query<SkipTrackSourceQuery>,
+) -> ApiResult<Response> {
     let session = session(&state, &session_id)?;
     let player  = session.player(guild(&guild_id)?).ok_or_else(|| ApiError::not_found("Player not found"))?;
     let track   = player.current_track().ok_or_else(|| ApiError::not_found("Player is not playing a track"))?;
     let (_, decoded) = decode(&state, &track.encoded, JsonObject::new())?;
-    lyrics_response(&state, &decoded).await
+    lyrics_response(&state, &decoded, query.skip_track_source).await
 }
 
-async fn lyrics_response(state: &AppState, decoded: &DecodedTrack) -> ApiResult<Response> {
+async fn lyrics_response(state: &AppState, decoded: &DecodedTrack, skip_track_source: bool) -> ApiResult<Response> {
     if !state.config.lyrics {
         return Err(ApiError::not_found("lyrics are disabled"));
     }
 
-    match lyrics::find(&state.sources, &decoded.info).await {
+    match lyrics::find(&state.sources, &decoded.info, skip_track_source).await {
         Ok(Some(found)) => Ok(Json(found).into_response()),
         Ok(None) => Err(ApiError::not_found("Lyrics not found")),
         Err(error) => Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("lyrics lookup failed: {error}"))),

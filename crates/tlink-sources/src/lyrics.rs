@@ -1,8 +1,11 @@
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tlink_protocol::TrackInfo;
 
+use crate::sources::youtube::{find_all, text};
 use crate::{SourceError, Sources};
+
+const REMIX_VERSION: &str = "1.20251117.01.00";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LyricsLine {
@@ -22,7 +25,73 @@ pub struct Lyrics {
     pub plugin:      Map<String, Value>,
 }
 
-pub async fn find(sources: &Sources, track: &TrackInfo) -> Result<Option<Lyrics>, SourceError> {
+pub async fn find(sources: &Sources, track: &TrackInfo, skip_track_source: bool) -> Result<Option<Lyrics>, SourceError> {
+    if !skip_track_source
+        && track.source_name == "youtube"
+        && let Ok(Some(found)) = youtube_music(sources, &track.identifier).await
+    {
+        return Ok(Some(found));
+    }
+
+    lrclib(sources, track).await
+}
+
+async fn music_post(sources: &Sources, endpoint: &str, mut body: Value) -> Result<Value, SourceError> {
+    body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": REMIX_VERSION, "hl": "en", "gl": "US" } });
+    let url         = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+
+    let response = sources
+        .http
+        .send(false, |client| client.post(&url).header("Origin", "https://music.youtube.com").json(&body).send())
+        .await?;
+
+    let status = response.status();
+    let raw    = response.text().await?;
+
+    if !status.is_success() {
+        return Err(SourceError::Http { status: status.as_u16(), body: raw.chars().take(300).collect() });
+    }
+
+    Ok(serde_json::from_str(&raw)?)
+}
+
+async fn youtube_music(sources: &Sources, video_id: &str) -> Result<Option<Lyrics>, SourceError> {
+    let next = music_post(sources, "next", json!({ "videoId": video_id })).await?;
+
+    let browse_id = find_all(&next, "tabRenderer").into_iter().find_map(|tab| {
+        let id    = tab.pointer("/endpoint/browseEndpoint/browseId")?.as_str()?;
+        let title = tab.get("title").and_then(Value::as_str);
+
+        if id.starts_with("MPLYt") || title.is_some_and(|title| title.eq_ignore_ascii_case("lyrics")) {
+            return Some(id.to_owned());
+        }
+
+        None
+    });
+
+    let Some(browse_id) = browse_id else {
+        return Ok(None);
+    };
+
+    let browse = music_post(sources, "browse", json!({ "browseId": browse_id })).await?;
+
+    let Some(shelf) = find_all(&browse, "musicDescriptionShelfRenderer").into_iter().next() else {
+        return Ok(None);
+    };
+
+    let Some(plain) = text(shelf.get("description")).filter(|plain| !plain.trim().is_empty()) else {
+        return Ok(None);
+    };
+
+    let provider = text(shelf.get("footer"))
+        .map(|footer| footer.trim_start_matches("Source:").trim().to_owned())
+        .filter(|provider| !provider.is_empty())
+        .unwrap_or_else(|| "YouTube Music".into());
+
+    Ok(Some(Lyrics { source_name: "youtube".into(), provider, text: Some(plain), lines: None, plugin: Map::new() }))
+}
+
+async fn lrclib(sources: &Sources, track: &TrackInfo) -> Result<Option<Lyrics>, SourceError> {
     let title    = clean_title(&track.title);
     let duration = (track.length / 1000).to_string();
 
