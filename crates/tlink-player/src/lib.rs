@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use tlink_audio::{EncoderSettings, ResamplingQuality};
 use tlink_protocol::{Exception, Filters, PlayerState, Track, TrackEndReason, VoiceState};
 use tlink_sources::Sources;
-use tlink_sources::sponsorblock::Segment;
+use tlink_sources::sponsorblock::{Chapter, Segment};
 use tlink_voice::{VoiceConnection, VoiceEvent, VoiceServerInfo};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
@@ -34,6 +34,8 @@ pub enum PlayerEvent {
     VoiceReceiveEnd { user_id: u64 },
     SegmentsLoaded { segments: Vec<Segment> },
     SegmentSkipped { segment: Segment },
+    ChaptersLoaded { chapters: Vec<Chapter> },
+    ChapterStarted { chapter: Chapter },
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +239,7 @@ impl Player {
 
         let sources    = Arc::clone(&self.context.sources);
         let video      = job.decoded.info.identifier.clone();
+        let length_ms  = job.decoded.info.length;
         let shared     = Arc::clone(&self.shared);
         let generation = self.shared.generation.load(Ordering::Relaxed);
         let control    = self.inner.lock().control.clone();
@@ -246,27 +249,40 @@ impl Player {
                 Ok(segments) => segments,
                 Err(error) => {
                     tracing::debug!(%error, video, "sponsorblock lookup failed");
-                    return;
+                    Vec::new()
                 }
             };
 
-            if segments.is_empty() || shared.generation.load(Ordering::Relaxed) != generation {
+            let chapters = match tlink_sources::sponsorblock::chapters(&sources, &video, length_ms).await {
+                Ok(chapters) => chapters,
+                Err(error) => {
+                    tracing::debug!(%error, video, "youtube chapters lookup failed");
+                    Vec::new()
+                }
+            };
+
+            if (segments.is_empty() && chapters.is_empty()) || shared.generation.load(Ordering::Relaxed) != generation {
                 return;
             }
 
-            let _ = shared.events.send(PlayerEvent::SegmentsLoaded { segments: segments.clone() });
+            if !segments.is_empty() {
+                let _ = shared.events.send(PlayerEvent::SegmentsLoaded { segments: segments.clone() });
+            }
 
-            let Some(control) = control else {
-                return;
-            };
+            if !chapters.is_empty() {
+                let _ = shared.events.send(PlayerEvent::ChaptersLoaded { chapters: chapters.clone() });
+            }
 
-            let mut pending = segments;
+            let mut pending         = segments;
+            let mut current_chapter = None;
 
-            while !pending.is_empty() && shared.generation.load(Ordering::Relaxed) == generation {
+            while (!pending.is_empty() || !chapters.is_empty()) && shared.generation.load(Ordering::Relaxed) == generation {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 let position = shared.position_ms.load(Ordering::Relaxed);
 
-                if let Some(index) = pending.iter().position(|segment| position >= segment.start && position < segment.end) {
+                if let Some(control) = &control
+                    && let Some(index) = pending.iter().position(|segment| position >= segment.start && position < segment.end)
+                {
                     let segment = pending.remove(index);
 
                     if control.send(Control::Seek(segment.end)).is_err() {
@@ -278,6 +294,13 @@ impl Player {
                 }
 
                 pending.retain(|segment| segment.end > position);
+
+                if let Some(index) = chapters.iter().position(|chapter| position >= chapter.start && position < chapter.end)
+                    && current_chapter != Some(index)
+                {
+                    current_chapter = Some(index);
+                    let _           = shared.events.send(PlayerEvent::ChapterStarted { chapter: chapters[index].clone() });
+                }
             }
         });
     }

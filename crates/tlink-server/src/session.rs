@@ -204,6 +204,12 @@ fn render_event(guild_id: u64, event: PlayerEvent) -> String {
         PlayerEvent::SegmentSkipped { segment } => {
             return plugin_event(&guild_id, "SegmentSkipped", json!({ "segment": segment }));
         }
+        PlayerEvent::ChaptersLoaded { chapters } => {
+            return plugin_event(&guild_id, "ChaptersLoaded", json!({ "chapters": chapters }));
+        }
+        PlayerEvent::ChapterStarted { chapter } => {
+            return plugin_event(&guild_id, "ChapterStarted", json!({ "chapter": chapter }));
+        }
     };
 
     serde_json::to_string(&OutgoingMessage::Event(Box::new(event))).expect("events always serialize")

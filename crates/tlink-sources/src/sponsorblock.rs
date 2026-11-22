@@ -1,7 +1,10 @@
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::sources::youtube::{find_all, parse_duration, text};
 use crate::{SourceError, Sources};
+
+const WEB_VERSION: &str = "2.20251120.01.00";
 
 pub const CATEGORIES: [&str; 9] = ["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic", "filler", "poi_highlight"];
 
@@ -56,4 +59,83 @@ pub async fn segments(sources: &Sources, video_id: &str, categories: &[String]) 
             })
         })
         .collect())
+}
+
+pub async fn chapters(sources: &Sources, video_id: &str, track_length_ms: u64) -> Result<Vec<Chapter>, SourceError> {
+    let body = json!({
+        "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } },
+        "videoId": video_id,
+    });
+
+    let response = sources
+        .http
+        .send(false, |client| client.post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false").json(&body).send())
+        .await?;
+
+    let status = response.status();
+    let raw    = response.text().await?;
+
+    if !status.is_success() {
+        return Err(SourceError::Http { status: status.as_u16(), body: raw.chars().take(300).collect() });
+    }
+
+    let value: Value = serde_json::from_str(&raw)?;
+    Ok(parse_chapters(&value, track_length_ms))
+}
+
+fn parse_chapters(response: &Value, track_length_ms: u64) -> Vec<Chapter> {
+    let mut entries: Vec<(String, u64)> = find_all(response, "chapterRenderer")
+        .into_iter()
+        .filter_map(|item| {
+            let name  = text(item.get("title"))?;
+            let start = item.get("timeRangeStartMillis")?.as_u64()?;
+            Some((name, start))
+        })
+        .collect();
+
+    if entries.is_empty() {
+        entries = find_all(response, "macroMarkersListItemRenderer")
+            .into_iter()
+            .filter_map(|item| {
+                let name  = text(item.get("title"))?;
+                let start = text(item.get("timeDescription")).and_then(|raw| parse_duration(&raw))?;
+                Some((name, start))
+            })
+            .collect();
+    }
+
+    let mut chapters = Vec::with_capacity(entries.len());
+
+    for (index, (name, start)) in entries.iter().enumerate() {
+        let end = entries.get(index + 1).map(|(_, next)| *next).unwrap_or_else(|| track_length_ms.max(*start));
+        chapters.push(Chapter { name: name.clone(), start: *start, end, duration: end.saturating_sub(*start) });
+    }
+
+    chapters
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_chapter_renderers() {
+        let response = json!({
+            "items": [
+                { "chapterRenderer": { "title": { "simpleText": "Intro" }, "timeRangeStartMillis": 0 } },
+                { "chapterRenderer": { "title": { "simpleText": "Main" }, "timeRangeStartMillis": 67_000 } },
+            ]
+        });
+
+        let chapters = parse_chapters(&response, 120_000);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].name, "Intro");
+        assert_eq!(chapters[0].start, 0);
+        assert_eq!(chapters[0].end, 67_000);
+        assert_eq!(chapters[0].duration, 67_000);
+        assert_eq!(chapters[1].name, "Main");
+        assert_eq!(chapters[1].start, 67_000);
+        assert_eq!(chapters[1].end, 120_000);
+        assert_eq!(chapters[1].duration, 53_000);
+    }
 }
