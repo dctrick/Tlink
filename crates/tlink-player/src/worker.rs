@@ -1,7 +1,9 @@
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded, unbounded};
 use tlink_audio::{DecodedChunk, Decoder, Encoder, FRAME_LEN, FRAME_MS, FilterChain, FrameAssembler, TimescaleStage};
 use tlink_protocol::{DecodedTrack, Exception, Filters, Severity, Track, TrackEndReason};
 use tracing::{debug, warn};
@@ -200,6 +202,7 @@ struct Worker {
     shared:      Arc<PlayerShared>,
     generation:  u64,
     output:      Sender<Frame>,
+    pending:     VecDeque<Frame>,
     drain:       Receiver<Frame>,
     control:     Receiver<Control>,
     main:        Option<Pipeline>,
@@ -214,54 +217,162 @@ struct Worker {
     encoder:     Option<Encoder>,
 }
 
+struct RenderPool {
+    lanes: Vec<Sender<Box<Worker>>>,
+    next:  AtomicUsize,
+}
+
+impl RenderPool {
+    fn global() -> &'static Self {
+        static POOL: OnceLock<RenderPool> = OnceLock::new();
+
+        POOL.get_or_init(|| {
+            let count = std::thread::available_parallelism().map(usize::from).unwrap_or(4).clamp(2, 8);
+
+            let lanes = (0..count)
+                .map(|index| {
+                    let (sender, receiver) = unbounded();
+
+                    std::thread::Builder::new()
+                        .name(format!("tlink-render-{index}"))
+                        .stack_size(256 * 1024)
+                        .spawn(move || run_render_lane(receiver))
+                        .expect("failed to spawn render pool thread");
+
+                    sender
+                })
+                .collect();
+
+            Self { lanes, next: AtomicUsize::new(0) }
+        })
+    }
+
+    fn register(&self, worker: Box<Worker>) {
+        let lane = self.next.fetch_add(1, Ordering::Relaxed) % self.lanes.len();
+        let _    = self.lanes[lane].send(worker);
+    }
+}
+
+fn run_render_lane(incoming: Receiver<Box<Worker>>) {
+    let mut workers: Vec<Box<Worker>> = Vec::new();
+    let mut frame                     = [0.0f32; FRAME_LEN];
+    let mut mix                       = [0.0f32; FRAME_LEN];
+
+    loop {
+        if workers.is_empty() {
+            let Ok(first) = incoming.recv() else {
+                return;
+            };
+
+            workers.push(first);
+        }
+
+        while let Ok(worker) = incoming.try_recv() {
+            workers.push(worker);
+        }
+
+        let mut progressed = false;
+
+        workers.retain_mut(|worker| {
+            if !worker.alive() {
+                worker.shared.clear_feed_if(worker.generation);
+                return false;
+            }
+
+            worker.apply_controls();
+
+            if !worker.flush_pending(&mut progressed) {
+                worker.shared.clear_feed_if(worker.generation);
+                return false;
+            }
+
+            if !worker.pending.is_empty() || worker.output.is_full() {
+                return true;
+            }
+
+            if worker.main.is_none() && worker.layers.is_empty() && worker.fade.is_none() {
+                worker.shared.clear_feed_if(worker.generation);
+                return false;
+            }
+
+            progressed = true;
+
+            if !worker.step(&mut frame, &mut mix) {
+                worker.shared.clear_feed_if(worker.generation);
+                return false;
+            }
+
+            true
+        });
+
+        if !progressed && !workers.is_empty() {
+            let active = workers.iter().any(|worker| worker.shared.is_active());
+            let wait   = if active { Duration::from_millis(15) } else { Duration::from_millis(200) };
+
+            match incoming.recv_timeout(wait) {
+                Ok(worker) => workers.push(worker),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
 pub fn spawn(context: Arc<PlayerContext>, shared: Arc<PlayerShared>, generation: u64, job: Option<TrackJob>, output: Sender<Frame>, drain: Receiver<Frame>, control: Receiver<Control>) {
-    std::thread::Builder::new()
-        .name(format!("tlink-render-{}", shared.guild_id))
-        .stack_size(256 * 1024)
-        .spawn(move || {
-            let filters     = shared.filters.lock().clone();
-            let filters_rev = shared.filters_rev.load(Ordering::Relaxed);
-            let volume      = shared.volume.load(Ordering::Relaxed);
+    let runtime = context.runtime.clone();
 
-            let main = match job {
-                Some(job) => {
-                    let track = job.track.clone();
+    runtime.spawn_blocking(move || {
+        if shared.generation.load(Ordering::Relaxed) != generation {
+            return;
+        }
 
-                    match Pipeline::open(&context, job, &filters) {
-                        Ok(pipeline) => Some(pipeline),
-                        Err(exception) => {
-                            let _ = shared.events.send(PlayerEvent::TrackException { track: track.clone(), exception });
-                            let _ = shared.events.send(PlayerEvent::TrackEnd { track, reason: TrackEndReason::LoadFailed });
-                            shared.clear_feed_if(generation);
-                            return;
-                        }
+        let filters     = shared.filters.lock().clone();
+        let filters_rev = shared.filters_rev.load(Ordering::Relaxed);
+        let volume      = shared.volume.load(Ordering::Relaxed);
+
+        let main = match job {
+            Some(job) => {
+                let track = job.track.clone();
+
+                match Pipeline::open(&context, job, &filters) {
+                    Ok(pipeline) => Some(pipeline),
+                    Err(exception) => {
+                        let _ = shared.events.send(PlayerEvent::TrackException { track: track.clone(), exception });
+                        let _ = shared.events.send(PlayerEvent::TrackEnd { track, reason: TrackEndReason::LoadFailed });
+                        shared.clear_feed_if(generation);
+                        return;
                     }
                 }
-                None => None,
-            };
+            }
+            None => None,
+        };
 
-            let mut worker = Worker {
-                chain: FilterChain::new(&filters, volume),
-                context,
-                shared,
-                generation,
-                output,
-                drain,
-                control,
-                main,
-                next: None,
-                preloaded: None,
-                fade: None,
-                layers: Vec::new(),
-                filters,
-                filters_rev,
-                volume,
-                encoder: None,
-            };
+        if shared.generation.load(Ordering::Relaxed) != generation {
+            return;
+        }
 
-            worker.run();
-        })
-        .expect("failed to spawn render thread");
+        let worker = Box::new(Worker {
+            chain: FilterChain::new(&filters, volume),
+            context,
+            shared,
+            generation,
+            output,
+            pending: VecDeque::new(),
+            drain,
+            control,
+            main,
+            next: None,
+            preloaded: None,
+            fade: None,
+            layers: Vec::new(),
+            filters,
+            filters_rev,
+            volume,
+            encoder: None,
+        });
+
+        RenderPool::global().register(worker);
+    });
 }
 
 impl PlayerShared {
@@ -279,34 +390,38 @@ impl Worker {
         self.shared.generation.load(Ordering::Relaxed) == self.generation
     }
 
-    fn emit(&mut self, frame: Frame) -> bool {
-        let mut frame = frame;
-
-        loop {
-            if !self.alive() {
-                return false;
-            }
-
-            let mut pending = Some(frame);
-
-            crossbeam_channel::select! {
-                send(self.output, pending.take().expect("frame present")) -> result => return result.is_ok(),
-                recv(self.control) -> received => {
-                    match received {
-                        Ok(control) => {
-                            let discard = matches!(control, Control::Seek(_));
-                            self.handle_control(control);
-
-                            if discard {
-                                return true;
-                            }
-
-                            frame = pending.expect("frame not sent");
-                        }
-                        Err(_) => return false,
-                    }
+    fn flush_pending(&mut self, progressed: &mut bool) -> bool {
+        while let Some(frame) = self.pending.pop_front() {
+            match self.output.try_send(frame) {
+                Ok(()) => *progressed = true,
+                Err(TrySendError::Full(returned)) => {
+                    self.pending.push_front(returned);
+                    return true;
                 }
+                Err(TrySendError::Disconnected(_)) => return false,
             }
+        }
+
+        true
+    }
+
+    fn emit(&mut self, frame: Frame) -> bool {
+        if !self.alive() {
+            return false;
+        }
+
+        if !self.pending.is_empty() {
+            self.pending.push_back(frame);
+            return true;
+        }
+
+        match self.output.try_send(frame) {
+            Ok(()) => true,
+            Err(TrySendError::Full(returned)) => {
+                self.pending.push_back(returned);
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => false,
         }
     }
 
@@ -445,89 +560,68 @@ impl Worker {
         true
     }
 
-    fn run(&mut self) {
-        let mut frame = [0.0f32; FRAME_LEN];
-        let mut mix   = [0.0f32; FRAME_LEN];
+    fn step(&mut self, frame: &mut [f32; FRAME_LEN], mix: &mut [f32; FRAME_LEN]) -> bool {
+        if self.fade.is_none()
+            && let Some(main) = self.main.as_ref()
+            && let crossfade = self.crossfade_ms()
+            && crossfade > 0
+            && main.remaining_ms().is_some_and(|remaining| remaining <= u64::from(crossfade))
+            && let Some(next) = self.take_next(false)
+        {
+            let outgoing = self.main.take().expect("checked above");
 
-        while self.alive() {
-            self.apply_controls();
-
-            if self.main.is_none() && self.layers.is_empty() && self.fade.is_none() {
-                break;
+            if !self.emit(Frame::TrackFinished { track: Box::new(outgoing.track.clone()), reason: TrackEndReason::Finished }) {
+                return false;
             }
 
-            if self.fade.is_none()
-                && let Some(main) = self.main.as_ref()
-                && let crossfade = self.crossfade_ms()
-                && crossfade > 0
-                && main.remaining_ms().is_some_and(|remaining| remaining <= u64::from(crossfade))
-                && let Some(next) = self.take_next(false)
-            {
-                let outgoing = self.main.take().expect("checked above");
+            let mut started       = next.track.clone();
+            started.info.position = next.position();
 
-                if !self.emit(Frame::TrackFinished { track: Box::new(outgoing.track.clone()), reason: TrackEndReason::Finished }) {
-                    return;
-                }
-
-                let mut started      = next.track.clone();
-                started.info.position = next.position();
-
-                if !self.emit(Frame::TrackStarted { track: Box::new(started) }) {
-                    return;
-                }
-
-                self.fade = Some(Fade { outgoing, total: (crossfade / FRAME_MS as u32).max(1), done: 0 });
-                self.main = Some(next);
+            if !self.emit(Frame::TrackStarted { track: Box::new(started) }) {
+                return false;
             }
 
-            let passthrough = self.chain.is_transparent() && self.filters.timescale.is_none() && self.fade.is_none() && self.layers.is_empty();
-            let produced    = self.produce_main(passthrough, &mut frame);
-
-            let position = match produced {
-                MainOutput::Opus(opus, position_ms) => {
-                    if !self.emit(Frame::Audio { opus, position_ms }) {
-                        return;
-                    }
-
-                    continue;
-                }
-                MainOutput::Pcm(position) => position,
-                MainOutput::Silent => {
-                    frame.iter_mut().for_each(|sample| *sample = 0.0);
-                    self.shared.position_ms.load(Ordering::Relaxed)
-                }
-                MainOutput::Stop => return,
-            };
-
-            self.mix_fade(&mut frame, &mut mix);
-            self.chain.process(&mut frame);
-            self.mix_layers(&mut frame, &mut mix);
-
-            let encoder = match self.encoder.as_mut() {
-                Some(encoder) => encoder,
-                None => match Encoder::new(self.context.settings.encoder) {
-                    Ok(encoder) => self.encoder.insert(encoder),
-                    Err(error) => {
-                        warn!(%error, "opus encoder init failed");
-                        return;
-                    }
-                },
-            };
-
-            let opus = match encoder.encode(&frame) {
-                Ok(opus) => opus.to_vec(),
-                Err(error) => {
-                    warn!(%error, "opus encode failed");
-                    continue;
-                }
-            };
-
-            if !self.emit(Frame::Audio { opus, position_ms: position }) {
-                return;
-            }
+            self.fade = Some(Fade { outgoing, total: (crossfade / FRAME_MS as u32).max(1), done: 0 });
+            self.main = Some(next);
         }
 
-        self.shared.clear_feed_if(self.generation);
+        let passthrough = self.chain.is_transparent() && self.filters.timescale.is_none() && self.fade.is_none() && self.layers.is_empty();
+        let produced    = self.produce_main(passthrough, frame);
+
+        let position = match produced {
+            MainOutput::Opus(opus, position_ms) => return self.emit(Frame::Audio { opus, position_ms }),
+            MainOutput::Pcm(position) => position,
+            MainOutput::Silent => {
+                frame.iter_mut().for_each(|sample| *sample = 0.0);
+                self.shared.position_ms.load(Ordering::Relaxed)
+            }
+            MainOutput::Stop => return false,
+        };
+
+        self.mix_fade(frame, mix);
+        self.chain.process(frame);
+        self.mix_layers(frame, mix);
+
+        let encoder = match self.encoder.as_mut() {
+            Some(encoder) => encoder,
+            None => match Encoder::new(self.context.settings.encoder) {
+                Ok(encoder) => self.encoder.insert(encoder),
+                Err(error) => {
+                    warn!(%error, "opus encoder init failed");
+                    return false;
+                }
+            },
+        };
+
+        let opus = match encoder.encode(frame) {
+            Ok(opus) => opus.to_vec(),
+            Err(error) => {
+                warn!(%error, "opus encode failed");
+                return true;
+            }
+        };
+
+        self.emit(Frame::Audio { opus, position_ms: position })
     }
 
     fn produce_main(&mut self, passthrough: bool, frame: &mut [f32; FRAME_LEN]) -> MainOutput {

@@ -18,7 +18,7 @@ pub fn prefetch_chunks_for(buffer_duration_ms: i64) -> usize {
     }
 
     let clamped = buffer_duration_ms.max(40) as usize;
-    (clamped / 100).clamp(1, 32)
+    (clamped / 400).clamp(1, 8)
 }
 
 #[derive(Clone)]
@@ -116,13 +116,14 @@ async fn start_reader(http: HttpClients, spec: HttpRequestSpec, start: u64, know
         let mut offset   = start;
 
         loop {
+            let Ok(permit) = sender.reserve().await else {
+                return;
+            };
+
             match response.chunk().await {
                 Ok(Some(chunk)) => {
                     offset += chunk.len() as u64;
-
-                    if sender.send(Ok(chunk)).await.is_err() {
-                        return;
-                    }
+                    permit.send(Ok(chunk));
                 }
                 Ok(None) => {
                     let Some(window) = spec.range_window else {
@@ -137,17 +138,17 @@ async fn start_reader(http: HttpClients, spec: HttpRequestSpec, start: u64, know
                     response = match request(&http, &spec, offset, Some(end)).await {
                         Ok(next) if next.status().is_success() => next,
                         Ok(next) => {
-                            let _ = sender.send(Err(SourceError::Http { status: next.status().as_u16(), body: String::new() })).await;
+                            permit.send(Err(SourceError::Http { status: next.status().as_u16(), body: String::new() }));
                             return;
                         }
                         Err(error) => {
-                            let _ = sender.send(Err(error)).await;
+                            permit.send(Err(error));
                             return;
                         }
                     };
                 }
                 Err(error) => {
-                    let _ = sender.send(Err(SourceError::Request(error))).await;
+                    permit.send(Err(SourceError::Request(error)));
                     return;
                 }
             }
@@ -296,8 +297,8 @@ mod tests {
         assert_eq!(prefetch_chunks_for(-100), 1);
         assert_eq!(prefetch_chunks_for(0), 1);
         assert_eq!(prefetch_chunks_for(10), prefetch_chunks_for(40));
-        assert_eq!(prefetch_chunks_for(400), 4);
-        assert_eq!(prefetch_chunks_for(800), 8);
+        assert_eq!(prefetch_chunks_for(400), 1);
+        assert_eq!(prefetch_chunks_for(800), 2);
 
         let small = HttpClients::new(
             HttpSettings { proxy: None, connect_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), buffer_duration_ms: 40 },
@@ -314,6 +315,6 @@ mod tests {
         let (small_tx, _) = mpsc::channel::<Result<Bytes, SourceError>>(small.prefetch_chunks());
         let (large_tx, _) = mpsc::channel::<Result<Bytes, SourceError>>(large.prefetch_chunks());
         assert_eq!(small_tx.max_capacity(), 1);
-        assert_eq!(large_tx.max_capacity(), 8);
+        assert_eq!(large_tx.max_capacity(), 2);
     }
 }

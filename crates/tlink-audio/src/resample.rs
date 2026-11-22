@@ -32,20 +32,19 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(quality: ResamplingQuality) -> Self {
-        let taps     = quality.taps();
-        let half     = taps / 2;
-        let mut this = Self {
+        let taps = quality.taps();
+        let half = taps / 2;
+
+        Self {
             quality,
             taps,
             half,
             step:     1.0,
             cutoff:   1.0,
             position: half as f64,
-            buffer:   vec![0.0; half * 2],
+            buffer:   Vec::new(),
             table:    Vec::new(),
-        };
-        this.rebuild_table();
-        this
+        }
     }
 
     pub fn set_step(&mut self, step: f64) {
@@ -56,13 +55,26 @@ impl Resampler {
         self.step      = step;
         let new_cutoff = (1.0 / step).min(1.0) * if step > 1.0 { 0.95 } else { 1.0 };
 
-        if (new_cutoff - self.cutoff).abs() > 0.01 {
+        if (self.step - 1.0).abs() < f64::EPSILON {
+            self.cutoff   = 1.0;
+            self.table    = Vec::new();
+            self.buffer   = Vec::new();
+            self.position = self.half as f64;
+            return;
+        }
+
+        if (new_cutoff - self.cutoff).abs() > 0.01 || self.table.is_empty() {
             self.cutoff = new_cutoff;
             self.rebuild_table();
         }
     }
 
     pub fn reset(&mut self) {
+        if self.buffer.is_empty() {
+            self.position = self.half as f64;
+            return;
+        }
+
         self.buffer.clear();
         self.buffer.resize(self.half * 2, 0.0);
         self.position = self.half as f64;
@@ -102,6 +114,19 @@ impl Resampler {
     }
 
     pub fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
+        if (self.step - 1.0).abs() < f64::EPSILON && self.buffer.is_empty() {
+            output.extend_from_slice(input);
+            return;
+        }
+
+        if self.buffer.is_empty() {
+            self.buffer.resize(self.half * 2, 0.0);
+        }
+
+        if self.quality != ResamplingQuality::Low && self.table.is_empty() {
+            self.rebuild_table();
+        }
+
         self.buffer.extend_from_slice(input);
         let frames = self.buffer.len() / 2;
 

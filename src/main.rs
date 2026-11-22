@@ -1,5 +1,8 @@
 mod config;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;

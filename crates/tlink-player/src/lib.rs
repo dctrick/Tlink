@@ -2,8 +2,8 @@ mod scheduler;
 mod shared;
 mod worker;
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 
 use crossbeam_channel::{Sender, bounded, unbounded};
 use parking_lot::Mutex;
@@ -84,7 +84,7 @@ pub struct Player {
     context:      Arc<PlayerContext>,
     shared:       Arc<PlayerShared>,
     inner:        Mutex<Inner>,
-    receive:      broadcast::Sender<ReceivedAudio>,
+    receive:      OnceLock<broadcast::Sender<ReceivedAudio>>,
 }
 
 pub struct PlayerSnapshot {
@@ -100,20 +100,19 @@ impl Player {
     pub fn new(guild_id: u64, user_id: u64, context: Arc<PlayerContext>, events: mpsc::UnboundedSender<PlayerEvent>) -> Arc<Self> {
         let shared = Arc::new(PlayerShared::new(guild_id, events, context.settings.stuck_threshold_ms));
         context.scheduler.register(&shared);
-        let (receive, _) = broadcast::channel(512);
 
         Arc::new(Self {
             guild_id,
             user_id,
             context,
             shared,
-            inner: Mutex::new(Inner { control: None, voice: None, voice_info: VoiceState::default(), segments: Vec::new(), categories: Vec::new() }),
-            receive,
+            inner:   Mutex::new(Inner { control: None, voice: None, voice_info: VoiceState::default(), segments: Vec::new(), categories: Vec::new() }),
+            receive: OnceLock::new(),
         })
     }
 
     pub fn subscribe_audio(&self) -> broadcast::Receiver<ReceivedAudio> {
-        self.receive.subscribe()
+        self.receive.get_or_init(|| broadcast::channel(512).0).subscribe()
     }
 
     fn emit(&self, event: PlayerEvent) {
@@ -354,7 +353,9 @@ impl Player {
                     VoiceEvent::Speaking { user_id, ssrc } => player.emit(PlayerEvent::VoiceReceiveStart { user_id, ssrc }),
                     VoiceEvent::UserDisconnected { user_id } => player.emit(PlayerEvent::VoiceReceiveEnd { user_id }),
                     VoiceEvent::Audio { user_id, ssrc, sequence, timestamp, opus } => {
-                        let _ = player.receive.send(ReceivedAudio { user_id, ssrc, sequence, timestamp, opus });
+                        if let Some(receive) = player.receive.get() {
+                            let _ = receive.send(ReceivedAudio { user_id, ssrc, sequence, timestamp, opus });
+                        }
                     }
                 }
             }

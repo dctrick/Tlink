@@ -70,6 +70,10 @@ impl PlayerShared {
         self.stuck_reported.store(false, Ordering::Relaxed);
     }
 
+    pub fn is_active(&self) -> bool {
+        !self.paused.load(Ordering::Relaxed) && self.sender.lock().as_ref().is_some_and(|sender| sender.is_connected())
+    }
+
     fn emit(&self, event: PlayerEvent) {
         let _ = self.events.send(event);
     }
