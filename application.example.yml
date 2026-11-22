@@ -1,3 +1,4 @@
+#gonna rework this
 server:
   port: 2333
   address: 0.0.0.0
