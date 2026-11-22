@@ -357,6 +357,35 @@ impl YoutubeSource {
 
         Ok(LoadResult::Playlist(playlist(name, tracks, video_id)))
     }
+
+    async fn load_music_browse(&self, sources: &Sources, browse_id: &str) -> Result<LoadResult, SourceError> {
+        let response = self.innertube(sources, "browse", true, json!({ "browseId": browse_id })).await?;
+
+        let name = ["musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicDetailHeaderRenderer"]
+            .into_iter()
+            .find_map(|key| find_all(&response, key).into_iter().find_map(|header| text(header.get("title"))))
+            .unwrap_or_else(|| "YouTube Music".into());
+
+        let header_author = find_all(&response, "musicResponsiveHeaderRenderer")
+            .into_iter()
+            .find_map(|header| text(header.get("straplineTextOne")));
+
+        let mut tracks: Vec<Track> = find_all(&response, "musicResponsiveListItemRenderer").into_iter().filter_map(music_item_track).collect();
+
+        if let Some(author) = header_author.filter(|author| !author.is_empty()) {
+            for track in &mut tracks {
+                if track.info.author.is_empty() || track.info.author.contains(':') {
+                    track.info.author = author.clone();
+                }
+            }
+        }
+
+        if tracks.is_empty() {
+            return Ok(LoadResult::Empty(None));
+        }
+
+        Ok(LoadResult::Playlist(playlist(name, tracks, None)))
+    }
 }
 
 #[async_trait]
@@ -389,6 +418,10 @@ impl SourceManager for YoutubeSource {
         let Some(link) = parse_link(identifier) else {
             return Ok(None);
         };
+
+        if let Some(browse_id) = link.browse {
+            return self.load_music_browse(sources, &browse_id).await.map(Some);
+        }
 
         let result = match (link.video, link.list) {
             (video, Some(list)) if list.starts_with("RD") => self.load_mix(sources, &list, video.as_deref()).await?,
@@ -570,8 +603,9 @@ impl YoutubeSource {
 }
 
 struct Link {
-    video: Option<String>,
-    list:  Option<String>,
+    video:  Option<String>,
+    list:   Option<String>,
+    browse: Option<String>,
 }
 
 fn parse_link(identifier: &str) -> Option<Link> {
@@ -581,10 +615,15 @@ fn parse_link(identifier: &str) -> Option<Link> {
     let query = |key: &str| url.query_pairs().find(|(name, _)| name == key).map(|(_, value)| value.into_owned());
 
     match host {
-        "youtu.be" => Some(Link { video: url.path_segments()?.next().map(str::to_owned), list: query("list") }),
+        "youtu.be" => Some(Link { video: url.path_segments()?.next().map(str::to_owned), list: query("list"), browse: None }),
         "youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => {
             let mut segments = url.path_segments()?;
             let first        = segments.next()?;
+
+            if host == "music.youtube.com" && matches!(first, "browse" | "channel") {
+                let id = segments.next().filter(|id| !id.is_empty())?.to_owned();
+                return Some(Link { video: None, list: None, browse: Some(id) });
+            }
 
             let video = match first {
                 "watch" => query("v"),
@@ -593,7 +632,7 @@ fn parse_link(identifier: &str) -> Option<Link> {
                 _ => return None,
             };
 
-            Some(Link { video, list: query("list") })
+            Some(Link { video, list: query("list"), browse: None })
         }
         _ => None,
     }
@@ -861,6 +900,8 @@ mod tests {
         assert_eq!(link.list.as_deref(), Some("PL123"));
         assert_eq!(parse_link("https://youtu.be/dQw4w9WgXcQ").unwrap().video.as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(parse_link("https://youtube.com/shorts/abcdefghijk").unwrap().video.as_deref(), Some("abcdefghijk"));
+        assert_eq!(parse_link("https://music.youtube.com/browse/MPREb_abc123").unwrap().browse.as_deref(), Some("MPREb_abc123"));
+        assert_eq!(parse_link("https://music.youtube.com/channel/UC123456").unwrap().browse.as_deref(), Some("UC123456"));
         assert!(parse_link("https://example.com/watch?v=x").is_none());
     }
 
