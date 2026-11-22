@@ -1,4 +1,8 @@
-# Tlink
+<p align="center">
+  <img src="branding/tlink.svg" alt="Tlink" width="120" height="120" />
+</p>
+
+<h1 align="center">Tlink</h1>
 
 Tlink is a standalone Discord audio node written in Rust. It speaks the Lavalink v4 protocol, so Lavalink clients such as Shoukaku connect to it without changes. The popular Lavalink plugins (YouTube, LavaSrc, LavaLyrics, SponsorBlock, LavaSearch) are built in, and there is no JVM to run.
 
@@ -161,4 +165,4 @@ Measured on Windows against Lavalink 4.2.2 (JDK 26.0.1) with identical `applicat
 
 ## License
 
-MIT
+[MIT](LICENSE)
