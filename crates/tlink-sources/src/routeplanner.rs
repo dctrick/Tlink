@@ -131,6 +131,23 @@ impl RoutePlanner {
         self.config.retry_limit
     }
 
+    pub fn max_retries(&self) -> Option<u32> {
+        match self.config.retry_limit {
+            limit if limit < 0 => Some(1),
+            0 => None,
+            limit => Some(limit as u32),
+        }
+    }
+
+    pub fn should_retry(&self, address: IpAddr, retries: u32, is_search: bool) -> bool {
+        if is_search && !self.config.search_triggers_fail {
+            return false;
+        }
+
+        self.mark_failing(address);
+        self.max_retries().is_none_or(|limit| retries < limit)
+    }
+
     fn usable(&self, address: &IpAddr) -> bool {
         !self.config.excluded.contains(address) && !self.failing.lock().contains_key(address)
     }
@@ -273,5 +290,67 @@ mod tests {
         let block = IpBlock::parse("10.0.0.0/30").unwrap();
         assert_eq!(block.size(), 4);
         assert_eq!(block.address(5), "10.0.0.1".parse::<IpAddr>().unwrap());
+    }
+
+    fn simulate_429s(planner: &RoutePlanner, is_search: bool) -> Vec<IpAddr> {
+        let mut tried   = Vec::new();
+        let mut retries = 0u32;
+
+        while let Some(address) = planner.next_address() {
+            tried.push(address);
+
+            if !planner.should_retry(address, retries, is_search) {
+                break;
+            }
+
+            retries += 1;
+        }
+
+        tried
+    }
+
+    fn small_planner(retry_limit: i32, search_triggers_fail: bool) -> RoutePlanner {
+        RoutePlanner::new(RoutePlannerConfig {
+            strategy:             Strategy::RotateOnBan,
+            blocks:               vec![IpBlock::parse("10.0.0.0/30").unwrap()],
+            excluded:             HashSet::new(),
+            search_triggers_fail,
+            retry_limit,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn retry_limit_negative_one_retries_once() {
+        let planner = small_planner(-1, true);
+        let tried   = simulate_429s(&planner, false);
+        assert_eq!(tried.len(), 2);
+        assert_ne!(tried[0], tried[1]);
+        assert_eq!(planner.status().details.failing_addresses.len(), 2);
+    }
+
+    #[test]
+    fn retry_limit_zero_retries_until_exhausted() {
+        let planner = small_planner(0, true);
+        let tried   = simulate_429s(&planner, false);
+        assert_eq!(tried.len(), 4);
+        assert_eq!(planner.next_address(), None);
+        assert_eq!(planner.status().details.failing_addresses.len(), 4);
+    }
+
+    #[test]
+    fn retry_limit_positive_retries_n_times() {
+        let planner = small_planner(2, true);
+        let tried   = simulate_429s(&planner, false);
+        assert_eq!(tried.len(), 3);
+        assert_eq!(planner.status().details.failing_addresses.len(), 3);
+    }
+
+    #[test]
+    fn search_does_not_mark_failing_when_disabled() {
+        let planner = small_planner(2, false);
+        let tried   = simulate_429s(&planner, true);
+        assert_eq!(tried.len(), 1);
+        assert!(planner.status().details.failing_addresses.is_empty());
     }
 }

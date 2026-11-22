@@ -42,25 +42,21 @@ impl AppleMusicSource {
             return Ok(token.clone());
         }
 
-        let http   = sources.http.default_client();
-        let page   = http.get("https://music.apple.com/us/browse").send().await?.text().await?;
+        let page   = sources.http.send(false, |client| client.get("https://music.apple.com/us/browse").send()).await?.text().await?;
         let bundle = self.bundle.find(&page).ok_or_else(|| SourceError::Parse("apple music bundle script not found".into()))?.as_str().to_owned();
-        let script = http.get(format!("https://music.apple.com{bundle}")).send().await?.text().await?;
+        let url    = format!("https://music.apple.com{bundle}");
+        let script = sources.http.send(false, |client| client.get(&url).send()).await?.text().await?;
         let token  = self.jwt.find(&script).ok_or_else(|| SourceError::Parse("apple music token not found in bundle".into()))?.as_str().to_owned();
         *slot      = Some(token.clone());
         Ok(token)
     }
 
-    async fn get(&self, sources: &Sources, url: &str) -> Result<Value, SourceError> {
+    async fn get(&self, sources: &Sources, url: &str, is_search: bool) -> Result<Value, SourceError> {
         for attempt in 0..2 {
             let token    = self.token(sources, attempt > 0).await?;
             let response = sources
                 .http
-                .default_client()
-                .get(url)
-                .bearer_auth(token)
-                .header("Origin", "https://music.apple.com")
-                .send()
+                .send(is_search, |client| client.get(url).bearer_auth(&token).header("Origin", "https://music.apple.com").send())
                 .await?;
 
             let status = response.status();
@@ -92,7 +88,7 @@ impl AppleMusicSource {
             tracks.extend(current.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(song_track));
 
             page = match current.get("next").and_then(Value::as_str) {
-                Some(next) => Some(self.get(sources, &format!("https://amp-api.music.apple.com{next}")).await?),
+                Some(next) => Some(self.get(sources, &format!("https://amp-api.music.apple.com{next}"), false).await?),
                 None => None,
             };
         }
@@ -157,7 +153,7 @@ impl SourceManager for AppleMusicSource {
     async fn load(&self, sources: &Sources, identifier: &str) -> Result<Option<LoadResult>, SourceError> {
         if let Some(query) = strip_prefix(identifier, &["amsearch:"]) {
             let url      = format!("{API}/{}/search?term={}&types=songs&limit=10", self.storefront, urlencode(query));
-            let response = self.get(sources, &url).await?;
+            let response = self.get(sources, &url, true).await?;
             let tracks: Vec<Track> = response.pointer("/results/songs/data").and_then(Value::as_array).into_iter().flatten().filter_map(song_track).collect();
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
@@ -171,22 +167,22 @@ impl SourceManager for AppleMusicSource {
         let id         = &captures[3];
 
         if let Some(song) = captures.get(4).map(|song| song.as_str()).or((kind == "song").then_some(id)) {
-            let response = self.get(sources, &format!("{API}/{storefront}/songs/{song}")).await?;
+            let response = self.get(sources, &format!("{API}/{storefront}/songs/{song}"), false).await?;
             let track    = response.pointer("/data/0").and_then(song_track);
             return Ok(Some(track.map(LoadResult::Track).unwrap_or(LoadResult::Empty(None))));
         }
 
         let result = match kind {
             "album" | "playlist" => {
-                let response = self.get(sources, &format!("{API}/{storefront}/{kind}s/{id}")).await?;
+                let response = self.get(sources, &format!("{API}/{storefront}/{kind}s/{id}"), false).await?;
                 let resource = response.pointer("/data/0").ok_or_else(|| SourceError::Unavailable(format!("apple music {kind} not found")))?;
                 let tracks   = self.relationship_tracks(sources, resource).await?;
                 collection(resource, kind, identifier, tracks)
             }
             _ => {
-                let artist   = self.get(sources, &format!("{API}/{storefront}/artists/{id}")).await?;
+                let artist   = self.get(sources, &format!("{API}/{storefront}/artists/{id}"), false).await?;
                 let resource = artist.pointer("/data/0").ok_or_else(|| SourceError::Unavailable("apple music artist not found".into()))?;
-                let top      = self.get(sources, &format!("{API}/{storefront}/artists/{id}/view/top-songs")).await?;
+                let top      = self.get(sources, &format!("{API}/{storefront}/artists/{id}/view/top-songs"), false).await?;
                 let tracks   = top.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(song_track).collect();
                 let mut result = collection(resource, "artist", identifier, tracks);
 

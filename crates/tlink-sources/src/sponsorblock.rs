@@ -24,10 +24,12 @@ pub async fn segments(sources: &Sources, video_id: &str, categories: &[String]) 
     let categories = serde_json::to_string(categories)?;
     let response   = sources
         .http
-        .default_client()
-        .get("https://sponsor.ajay.app/api/skipSegments")
-        .query(&[("videoID", video_id), ("categories", categories.as_str())])
-        .send()
+        .send(false, |client| {
+            client
+                .get("https://sponsor.ajay.app/api/skipSegments")
+                .query(&[("videoID", video_id), ("categories", categories.as_str())])
+                .send()
+        })
         .await?;
 
     if response.status().as_u16() == 404 {

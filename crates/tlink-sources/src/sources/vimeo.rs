@@ -23,13 +23,8 @@ impl VimeoSource {
     }
 
     async fn config(&self, sources: &Sources, id: &str) -> Result<Value, SourceError> {
-        let response = sources
-            .http
-            .default_client()
-            .get(format!("https://player.vimeo.com/video/{id}/config"))
-            .header("Referer", "https://vimeo.com/")
-            .send()
-            .await?;
+        let url      = format!("https://player.vimeo.com/video/{id}/config");
+        let response = sources.http.send(false, |client| client.get(&url).header("Referer", "https://vimeo.com/").send()).await?;
         let status = response.status();
         let body   = response.text().await?;
 
@@ -83,7 +78,7 @@ impl SourceManager for VimeoSource {
         if let Some(progressive) = config.pointer("/request/files/progressive").and_then(Value::as_array).and_then(|files| files.iter().min_by_key(|file| file.get("width").and_then(Value::as_u64).unwrap_or(u64::MAX)))
             && let Some(url) = progressive.get("url").and_then(Value::as_str)
         {
-            let (stream, _) = HttpStream::open(sources.http.default_client(), HttpRequestSpec::new(url), 0).await?;
+            let (stream, _) = HttpStream::open(sources.http.clone(), HttpRequestSpec::new(url), 0).await?;
             return Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some("mp4".into()), mime: None }, starts_at_ms: 0 });
         }
 
@@ -91,7 +86,7 @@ impl SourceManager for VimeoSource {
         let cdn = hls.get("default_cdn").and_then(Value::as_str).ok_or_else(|| SourceError::Parse("vimeo hls without default cdn".into()))?;
         let url = hls.pointer(&format!("/cdns/{cdn}/url")).and_then(Value::as_str).ok_or_else(|| SourceError::Parse("vimeo hls without url".into()))?;
 
-        let (stream, starts_at_ms) = HlsStream::open(sources.http.default_client(), url.to_owned(), start_ms).await?;
+        let (stream, starts_at_ms) = HlsStream::open(sources.http.clone(), url.to_owned(), start_ms).await?;
         Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some("mp4".into()), mime: None }, starts_at_ms })
     }
 }

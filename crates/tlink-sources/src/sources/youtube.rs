@@ -166,12 +166,10 @@ impl YoutubeSource {
             return Ok(visitor.clone());
         }
 
+        let body     = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION } } });
         let response = sources
             .http
-            .default_client()
-            .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-            .json(&json!({ "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION } } }))
-            .send()
+            .send(false, |client| client.post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false").json(&body).send())
             .await?;
 
         let value   = json_response(response).await?;
@@ -220,20 +218,20 @@ impl YoutubeSource {
             body["serviceIntegrityDimensions"] = json!({ "poToken": token });
         }
 
-        let (http, address) = sources.http.routed()?;
-        let response = http
-            .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
-            .header(USER_AGENT, profile.user_agent)
-            .header("X-YouTube-Client-Name", profile.id.to_string())
-            .header("X-YouTube-Client-Version", profile.version)
-            .header("X-Goog-Visitor-Id", visitor.as_str())
-            .json(&body)
-            .send()
-            .await?;
+        let client_id = profile.id.to_string();
 
-        if response.status().as_u16() == 429 {
-            sources.http.report_rate_limited(address);
-        }
+        let response = sources
+            .http
+            .send(false, |http| {
+                http.post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
+                    .header(USER_AGENT, profile.user_agent)
+                    .header("X-YouTube-Client-Name", &client_id)
+                    .header("X-YouTube-Client-Version", profile.version)
+                    .header("X-Goog-Visitor-Id", visitor.as_str())
+                    .json(&body)
+                    .send()
+            })
+            .await?;
 
         json_response(response).await
     }
@@ -247,19 +245,14 @@ impl YoutubeSource {
 
         let visitor     = self.visitor_data(sources, false).await?;
         body["context"] = json!({ "client": { "clientName": name, "clientVersion": version, "hl": "en", "gl": "US", "visitorData": visitor } });
+        let url         = format!("{host}/youtubei/v1/{endpoint}?prettyPrint=false");
 
-        let (http, address) = sources.http.routed()?;
-        let response = http
-            .post(format!("{host}/youtubei/v1/{endpoint}?prettyPrint=false"))
-            .header("Origin", host)
-            .header("X-Goog-Visitor-Id", visitor.as_str())
-            .json(&body)
-            .send()
+        let response = sources
+            .http
+            .send(endpoint == "search", |http| {
+                http.post(&url).header("Origin", host).header("X-Goog-Visitor-Id", visitor.as_str()).json(&body).send()
+            })
             .await?;
-
-        if response.status().as_u16() == 429 {
-            sources.http.report_rate_limited(address);
-        }
 
         json_response(response).await
     }
@@ -475,7 +468,7 @@ impl YoutubeSource {
         let live      = response.pointer("/videoDetails/isLive").and_then(Value::as_bool).unwrap_or(false);
 
         if live && let Some(hls) = streaming.get("hlsManifestUrl").and_then(Value::as_str) {
-            let (stream, starts_at_ms) = HlsStream::open(sources.http.default_client(), hls.to_owned(), start_ms).await?;
+            let (stream, starts_at_ms) = HlsStream::open(sources.http.clone(), hls.to_owned(), start_ms).await?;
             return Ok(OpenedStream {
                 input: MediaInput { source: Box::new(stream), extension: Some("aac".into()), mime: None },
                 starts_at_ms,
@@ -515,13 +508,11 @@ impl YoutubeSource {
         if let Some(length) = length
             && length > STREAM_WINDOW
         {
+            let range = format!("bytes={}-{}", length - 1024, length - 1);
+
             let tail = sources
                 .http
-                .default_client()
-                .get(&url)
-                .headers(headers.clone())
-                .header(reqwest::header::RANGE, format!("bytes={}-{}", length - 1024, length - 1))
-                .send()
+                .send(false, |client| client.get(&url).headers(headers.clone()).header(reqwest::header::RANGE, &range).send())
                 .await?;
 
             if !tail.status().is_success() {
@@ -530,7 +521,7 @@ impl YoutubeSource {
         }
 
         let spec        = HttpRequestSpec { url, headers, range_window: Some(STREAM_WINDOW) };
-        let (stream, _) = HttpStream::open(sources.http.default_client(), spec, 0).await?;
+        let (stream, _) = HttpStream::open(sources.http.clone(), spec, 0).await?;
 
         Ok(OpenedStream {
             input:        MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: mime.split(';').next().map(str::to_owned) },

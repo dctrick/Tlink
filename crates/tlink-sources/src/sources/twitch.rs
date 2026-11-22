@@ -28,7 +28,10 @@ impl TwitchSource {
     }
 
     async fn gql(&self, sources: &Sources, body: Value) -> Result<Value, SourceError> {
-        let response = sources.http.default_client().post("https://gql.twitch.tv/gql").header("Client-ID", CLIENT_ID).json(&body).send().await?;
+        let response = sources
+            .http
+            .send(false, |client| client.post("https://gql.twitch.tv/gql").header("Client-ID", CLIENT_ID).json(&body).send())
+            .await?;
         let status   = response.status();
         let text     = response.text().await?;
 
@@ -101,7 +104,7 @@ impl SourceManager for TwitchSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, _start_ms: u64) -> Result<OpenedStream, SourceError> {
         let url         = self.playlist_url(sources, &track.info.identifier).await?;
-        let (stream, _) = HlsStream::open(sources.http.default_client(), url, 0).await?;
+        let (stream, _) = HlsStream::open(sources.http.clone(), url, 0).await?;
         Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some("aac".into()), mime: None }, starts_at_ms: 0 })
     }
 }

@@ -2,12 +2,11 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
-use reqwest::Client;
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
 use url::Url;
 
-use crate::SourceError;
+use crate::{HttpClients, SourceError};
 
 #[derive(Debug, Clone)]
 pub struct Segment {
@@ -101,7 +100,7 @@ fn attribute(attributes: &str, key: &str) -> Option<String> {
 
 pub struct HlsStream {
     runtime:       Handle,
-    client:        Client,
+    http:          HttpClients,
     playlist_url:  String,
     queue:         VecDeque<Segment>,
     last_sequence: Option<u64>,
@@ -116,8 +115,8 @@ pub struct HlsStream {
 }
 
 impl HlsStream {
-    pub async fn open(client: Client, playlist_url: String, start_ms: u64) -> Result<(Self, u64), SourceError> {
-        let playlist     = fetch_playlist(&client, &playlist_url).await?;
+    pub async fn open(http: HttpClients, playlist_url: String, start_ms: u64) -> Result<(Self, u64), SourceError> {
+        let playlist     = fetch_playlist(&http, &playlist_url).await?;
         let mut skipped  = 0u64;
         let mut segments = playlist.segments.clone();
 
@@ -138,7 +137,7 @@ impl HlsStream {
 
         let stream = Self {
             runtime:      Handle::current(),
-            client,
+            http,
             playlist_url,
             queue:        segments.into(),
             last_sequence,
@@ -157,7 +156,7 @@ impl HlsStream {
 
     fn refill(&mut self) -> io::Result<bool> {
         if let Some(init) = self.pending_init.take() {
-            let bytes   = self.runtime.block_on(fetch_bytes(&self.client, &init)).map_err(io::Error::other)?;
+            let bytes   = self.runtime.block_on(fetch_bytes(&self.http, &init)).map_err(io::Error::other)?;
             self.buffer = bytes;
             self.read   = 0;
             return Ok(true);
@@ -165,7 +164,7 @@ impl HlsStream {
 
         loop {
             if let Some(segment) = self.queue.pop_front() {
-                let bytes = self.runtime.block_on(fetch_bytes(&self.client, &segment.uri)).map_err(io::Error::other)?;
+                let bytes = self.runtime.block_on(fetch_bytes(&self.http, &segment.uri)).map_err(io::Error::other)?;
                 self.read = 0;
 
                 if bytes.first() == Some(&0x47) {
@@ -187,7 +186,7 @@ impl HlsStream {
             std::thread::sleep(wait);
             self.last_refresh = Instant::now();
 
-            let playlist = self.runtime.block_on(fetch_playlist(&self.client, &self.playlist_url)).map_err(io::Error::other)?;
+            let playlist = self.runtime.block_on(fetch_playlist(&self.http, &self.playlist_url)).map_err(io::Error::other)?;
             let last     = self.last_sequence;
 
             for segment in playlist.segments {
@@ -204,19 +203,19 @@ impl HlsStream {
     }
 }
 
-async fn fetch_playlist(client: &Client, url: &str) -> Result<MediaPlaylist, SourceError> {
-    let body = fetch_text(client, url).await?;
+async fn fetch_playlist(http: &HttpClients, url: &str) -> Result<MediaPlaylist, SourceError> {
+    let body = fetch_text(http, url).await?;
 
     if let Some(variant) = select_variant(url, &body, true)? {
-        let body = fetch_text(client, &variant).await?;
+        let body = fetch_text(http, &variant).await?;
         return parse_media_playlist(&variant, &body);
     }
 
     parse_media_playlist(url, &body)
 }
 
-async fn fetch_text(client: &Client, url: &str) -> Result<String, SourceError> {
-    let response = client.get(url).send().await?;
+async fn fetch_text(http: &HttpClients, url: &str) -> Result<String, SourceError> {
+    let response = http.send(false, |client| client.get(url).send()).await?;
     let status   = response.status();
     let body     = response.text().await?;
 
@@ -227,8 +226,8 @@ async fn fetch_text(client: &Client, url: &str) -> Result<String, SourceError> {
     Ok(body)
 }
 
-async fn fetch_bytes(client: &Client, url: &str) -> Result<Vec<u8>, SourceError> {
-    let response = client.get(url).send().await?;
+async fn fetch_bytes(http: &HttpClients, url: &str) -> Result<Vec<u8>, SourceError> {
+    let response = http.send(false, |client| client.get(url).send()).await?;
     let status   = response.status();
 
     if !status.is_success() {

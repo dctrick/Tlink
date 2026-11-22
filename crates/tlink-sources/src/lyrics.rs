@@ -23,21 +23,24 @@ pub struct Lyrics {
 }
 
 pub async fn find(sources: &Sources, track: &TrackInfo) -> Result<Option<Lyrics>, SourceError> {
-    let client   = sources.http.default_client();
     let title    = clean_title(&track.title);
     let duration = (track.length / 1000).to_string();
 
-    let exact = client
-        .get("https://lrclib.net/api/get")
-        .query(&[("track_name", title.as_str()), ("artist_name", track.author.as_str()), ("duration", duration.as_str())])
-        .send()
+    let exact = sources
+        .http
+        .send(false, |client| {
+            client
+                .get("https://lrclib.net/api/get")
+                .query(&[("track_name", title.as_str()), ("artist_name", track.author.as_str()), ("duration", duration.as_str())])
+                .send()
+        })
         .await?;
 
     let record = if exact.status().is_success() {
         Some(exact.json::<Value>().await?)
     } else {
         let query   = format!("{title} {}", track.author);
-        let results = client.get("https://lrclib.net/api/search").query(&[("q", query.as_str())]).send().await?;
+        let results = sources.http.send(false, |client| client.get("https://lrclib.net/api/search").query(&[("q", query.as_str())]).send()).await?;
         let status  = results.status();
 
         if !status.is_success() {

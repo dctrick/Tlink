@@ -39,12 +39,11 @@ impl SoundCloudSource {
             return Ok(id.clone());
         }
 
-        let http    = sources.http.default_client();
-        let page    = http.get("https://soundcloud.com").send().await?.text().await?;
+        let page = sources.http.send(false, |client| client.get("https://soundcloud.com").send()).await?.text().await?;
         let scripts: Vec<String> = self.script.find_iter(&page).map(|found| found.as_str().to_owned()).collect();
 
         for script in scripts.iter().rev() {
-            let body = http.get(script).send().await?.text().await?;
+            let body = sources.http.send(false, |client| client.get(script).send()).await?.text().await?;
 
             if let Some(captures) = self.client_regex.captures(&body) {
                 let id = captures[1].to_owned();
@@ -56,12 +55,12 @@ impl SoundCloudSource {
         Err(SourceError::Parse(format!("soundcloud client_id not found in {} scripts", scripts.len())))
     }
 
-    async fn api(&self, sources: &Sources, path_and_query: &str) -> Result<Value, SourceError> {
+    async fn api(&self, sources: &Sources, path_and_query: &str, is_search: bool) -> Result<Value, SourceError> {
         for attempt in 0..2 {
             let id        = self.client_id(sources, attempt > 0).await?;
             let separator = if path_and_query.contains('?') { '&' } else { '?' };
             let url       = if path_and_query.starts_with("http") { format!("{path_and_query}{separator}client_id={id}") } else { format!("{API}{path_and_query}{separator}client_id={id}") };
-            let response  = sources.http.default_client().get(url).send().await?;
+            let response  = sources.http.send(is_search, |client| client.get(&url).send()).await?;
             let status    = response.status();
             let body      = response.text().await?;
 
@@ -126,7 +125,7 @@ impl SoundCloudSource {
 
         for chunk in missing.chunks(50) {
             let ids      = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            let response = self.api(sources, &format!("/tracks?ids={ids}")).await?;
+            let response = self.api(sources, &format!("/tracks?ids={ids}"), false).await?;
 
             for track in response.as_array().into_iter().flatten() {
                 if let Some(id) = track.get("id").and_then(Value::as_u64) {
@@ -164,7 +163,7 @@ impl SourceManager for SoundCloudSource {
                 return Ok(None);
             }
 
-            let response = self.api(sources, &format!("/search/tracks?q={}&limit=20", urlencode(query))).await?;
+            let response = self.api(sources, &format!("/search/tracks?q={}&limit=20", urlencode(query)), true).await?;
             let tracks: Vec<Track> = response.get("collection").and_then(Value::as_array).into_iter().flatten().filter_map(|item| self.track(item)).collect();
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
@@ -173,7 +172,7 @@ impl SourceManager for SoundCloudSource {
             return Ok(None);
         }
 
-        let resolved = self.api(sources, &format!("/resolve?url={}", urlencode(identifier))).await?;
+        let resolved = self.api(sources, &format!("/resolve?url={}", urlencode(identifier)), false).await?;
 
         let result = match resolved.get("kind").and_then(Value::as_str) {
             Some("track") => self.track(&resolved).map(LoadResult::Track).unwrap_or(LoadResult::Empty(None)),
@@ -185,7 +184,7 @@ impl SourceManager for SoundCloudSource {
             }
             Some("user") => {
                 let id       = resolved.get("id").and_then(Value::as_u64).ok_or_else(|| SourceError::Parse("soundcloud user without id".into()))?;
-                let response = self.api(sources, &format!("/users/{id}/tracks?limit=50")).await?;
+                let response = self.api(sources, &format!("/users/{id}/tracks?limit=50"), false).await?;
                 let tracks   = response.get("collection").and_then(Value::as_array).into_iter().flatten().filter_map(|item| self.track(item)).collect();
                 let name     = resolved.get("username").and_then(Value::as_str).unwrap_or("SoundCloud user").to_owned();
                 LoadResult::Playlist(Playlist { info: PlaylistInfo { name, selected_track: -1 }, plugin_info: Map::new(), tracks })
@@ -198,10 +197,10 @@ impl SourceManager for SoundCloudSource {
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, start_ms: u64) -> Result<OpenedStream, SourceError> {
         let item = if track.info.identifier.chars().all(|character| character.is_ascii_digit()) {
-            self.api(sources, &format!("/tracks/{}", track.info.identifier)).await?
+            self.api(sources, &format!("/tracks/{}", track.info.identifier), false).await?
         } else {
             let uri = track.info.uri.as_deref().ok_or_else(|| SourceError::Unavailable("soundcloud track without uri".into()))?;
-            self.api(sources, &format!("/resolve?url={}", urlencode(uri))).await?
+            self.api(sources, &format!("/resolve?url={}", urlencode(uri)), false).await?
         };
 
         let transcodings = item.pointer("/media/transcodings").and_then(Value::as_array).ok_or_else(|| SourceError::Unavailable("soundcloud track has no transcodings".into()))?;
@@ -232,17 +231,17 @@ impl SourceManager for SoundCloudSource {
             None => lookup.to_owned(),
         };
 
-        let resolved = self.api(sources, &lookup).await?;
+        let resolved = self.api(sources, &lookup, false).await?;
         let url      = resolved.get("url").and_then(Value::as_str).ok_or_else(|| SourceError::Parse(format!("soundcloud stream lookup: {resolved}")))?.to_owned();
         let mime     = transcoding.pointer("/format/mime_type").and_then(Value::as_str).unwrap_or("audio/mpeg").to_owned();
         let ext      = if mime.contains("ogg") { "ogg" } else if mime.contains("mp4") || mime.contains("aac") { "m4a" } else { "mp3" };
 
         if transcoding.pointer("/format/protocol").and_then(Value::as_str) == Some("progressive") {
-            let (stream, _) = HttpStream::open(sources.http.default_client(), HttpRequestSpec::new(url), 0).await?;
+            let (stream, _) = HttpStream::open(sources.http.clone(), HttpRequestSpec::new(url), 0).await?;
             return Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: Some(mime) }, starts_at_ms: 0 });
         }
 
-        let (stream, starts_at_ms) = HlsStream::open(sources.http.default_client(), url, start_ms).await?;
+        let (stream, starts_at_ms) = HlsStream::open(sources.http.clone(), url, start_ms).await?;
         Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some(ext.into()), mime: None }, starts_at_ms })
     }
 }

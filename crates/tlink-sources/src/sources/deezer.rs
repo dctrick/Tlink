@@ -25,8 +25,9 @@ impl DeezerSource {
         }
     }
 
-    async fn get(&self, sources: &Sources, path: &str) -> Result<Value, SourceError> {
-        let response = sources.http.default_client().get(format!("{API}{path}")).send().await?;
+    async fn get(&self, sources: &Sources, path: &str, is_search: bool) -> Result<Value, SourceError> {
+        let url      = format!("{API}{path}");
+        let response = sources.http.send(is_search, |client| client.get(&url).send()).await?;
         let status   = response.status();
         let body     = response.text().await?;
 
@@ -61,7 +62,7 @@ impl DeezerSource {
             };
 
             let path = next.strip_prefix(API).ok_or_else(|| SourceError::Parse(format!("unexpected deezer next url {next}")))?.to_owned();
-            page     = self.get(sources, &path).await?;
+            page     = self.get(sources, &path, false).await?;
         }
 
         Ok(tracks)
@@ -117,13 +118,13 @@ impl SourceManager for DeezerSource {
 
     async fn load(&self, sources: &Sources, identifier: &str) -> Result<Option<LoadResult>, SourceError> {
         if let Some(query) = strip_prefix(identifier, &["dzsearch:"]) {
-            let response = self.get(sources, &format!("/search?q={}", urlencode(query))).await?;
+            let response = self.get(sources, &format!("/search?q={}", urlencode(query)), true).await?;
             let tracks: Vec<Track> = response.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|item| deezer_track(item, None)).collect();
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
 
         if let Some(isrc) = strip_prefix(identifier, &["dzisrc:"]) {
-            let response = self.get(sources, &format!("/track/isrc:{isrc}")).await?;
+            let response = self.get(sources, &format!("/track/isrc:{isrc}"), false).await?;
             return Ok(Some(deezer_track(&response, None).map(LoadResult::Track).unwrap_or(LoadResult::Empty(None))));
         }
 
@@ -136,11 +137,11 @@ impl SourceManager for DeezerSource {
 
         let result = match kind {
             "track" => {
-                let response = self.get(sources, &format!("/track/{id}")).await?;
+                let response = self.get(sources, &format!("/track/{id}"), false).await?;
                 deezer_track(&response, None).map(LoadResult::Track).unwrap_or(LoadResult::Empty(None))
             }
             "album" | "playlist" => {
-                let response = self.get(sources, &format!("/{kind}/{id}")).await?;
+                let response = self.get(sources, &format!("/{kind}/{id}"), false).await?;
                 let first    = response.get("tracks").cloned().ok_or_else(|| SourceError::Parse(format!("deezer {kind} without tracks")))?;
                 let mut list = self.tracks_of(sources, first).await?;
 
@@ -158,8 +159,8 @@ impl SourceManager for DeezerSource {
                 named_playlist(name, list, kind, identifier, artwork, author)
             }
             _ => {
-                let artist   = self.get(sources, &format!("/artist/{id}")).await?;
-                let top      = self.get(sources, &format!("/artist/{id}/top?limit=50")).await?;
+                let artist   = self.get(sources, &format!("/artist/{id}"), false).await?;
+                let top      = self.get(sources, &format!("/artist/{id}/top?limit=50"), false).await?;
                 let tracks   = self.tracks_of(sources, top).await?;
                 let name     = format!("{}'s Top Tracks", artist.get("name").and_then(Value::as_str).unwrap_or("Artist"));
                 named_playlist(name, tracks, "artist", identifier, artist.get("picture_xl").and_then(Value::as_str), artist.get("name").and_then(Value::as_str))

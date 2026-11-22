@@ -29,8 +29,8 @@ impl BandcampSource {
         }
     }
 
-    async fn page(&self, sources: &Sources, url: &str) -> Result<Value, SourceError> {
-        let response = sources.http.default_client().get(url).send().await?;
+    async fn page(&self, sources: &Sources, url: &str, is_search: bool) -> Result<Value, SourceError> {
+        let response = sources.http.send(is_search, |client| client.get(url).send()).await?;
         let status   = response.status();
         let body     = response.text().await?;
 
@@ -88,20 +88,14 @@ impl SourceManager for BandcampSource {
 
     async fn load(&self, sources: &Sources, identifier: &str) -> Result<Option<LoadResult>, SourceError> {
         if let Some(query) = strip_prefix(identifier, &["bcsearch:"]) {
-            let html = sources
-                .http
-                .default_client()
-                .get(format!("https://bandcamp.com/search?q={}&item_type=t", urlencode(query)))
-                .send()
-                .await?
-                .text()
-                .await?;
+            let url  = format!("https://bandcamp.com/search?q={}&item_type=t", urlencode(query));
+            let html = sources.http.send(true, |client| client.get(&url).send()).await?.text().await?;
 
             let links: Vec<String> = self.result.captures_iter(&html).map(|captures| captures[1].to_owned()).take(5).collect();
             let mut tracks         = Vec::new();
 
             for link in links {
-                if let Ok(tralbum) = self.page(sources, &link).await {
+                if let Ok(tralbum) = self.page(sources, &link, true).await {
                     tracks.extend(self.tracks(&tralbum, &link).into_iter().take(1));
                 }
             }
@@ -113,7 +107,7 @@ impl SourceManager for BandcampSource {
             return Ok(None);
         }
 
-        let tralbum = self.page(sources, identifier).await?;
+        let tralbum = self.page(sources, identifier, false).await?;
         let tracks  = self.tracks(&tralbum, identifier);
 
         if identifier.contains("/track/") {
@@ -125,7 +119,7 @@ impl SourceManager for BandcampSource {
     }
 
     async fn open(&self, sources: &Sources, track: &DecodedTrack, _start_ms: u64) -> Result<OpenedStream, SourceError> {
-        let tralbum = self.page(sources, &track.info.identifier).await?;
+        let tralbum = self.page(sources, &track.info.identifier, false).await?;
 
         let file = tralbum
             .get("trackinfo")
@@ -138,7 +132,7 @@ impl SourceManager for BandcampSource {
             .and_then(Value::as_str)
             .ok_or_else(|| SourceError::Unavailable("bandcamp track has no stream".into()))?;
 
-        let (stream, _) = HttpStream::open(sources.http.default_client(), HttpRequestSpec::new(file), 0).await?;
+        let (stream, _) = HttpStream::open(sources.http.clone(), HttpRequestSpec::new(file), 0).await?;
         Ok(OpenedStream { input: MediaInput { source: Box::new(stream), extension: Some("mp3".into()), mime: Some("audio/mpeg".into()) }, starts_at_ms: 0 })
     }
 }

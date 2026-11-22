@@ -1,14 +1,14 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 use bytes::Bytes;
+use reqwest::StatusCode;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, RANGE};
-use reqwest::{Client, StatusCode};
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::SourceError;
+use crate::{HttpClients, SourceError};
 
 const PREFETCH_CHUNKS: usize = 64;
 const MAX_RETRIES: u32       = 3;
@@ -47,7 +47,7 @@ impl Drop for ChunkReader {
 
 pub struct HttpStream {
     runtime:  Handle,
-    client:   Client,
+    http:     HttpClients,
     spec:     HttpRequestSpec,
     length:   Option<u64>,
     seekable: bool,
@@ -57,12 +57,12 @@ pub struct HttpStream {
 }
 
 impl HttpStream {
-    pub async fn open(client: Client, spec: HttpRequestSpec, start: u64) -> Result<(Self, HttpProbe), SourceError> {
-        let (reader, probe) = start_reader(client.clone(), spec.clone(), start, None).await?;
+    pub async fn open(http: HttpClients, spec: HttpRequestSpec, start: u64) -> Result<(Self, HttpProbe), SourceError> {
+        let (reader, probe) = start_reader(http.clone(), spec.clone(), start, None).await?;
 
         let stream = Self {
             runtime:  Handle::current(),
-            client,
+            http,
             spec,
             length:   probe.length,
             seekable: probe.seekable,
@@ -75,16 +75,16 @@ impl HttpStream {
     }
 
     fn reconnect(&mut self) -> io::Result<()> {
-        let future      = start_reader(self.client.clone(), self.spec.clone(), self.position, self.length);
+        let future      = start_reader(self.http.clone(), self.spec.clone(), self.position, self.length);
         let (reader, _) = self.runtime.block_on(future).map_err(io::Error::other)?;
         self.reader     = Some(reader);
         Ok(())
     }
 }
 
-async fn start_reader(client: Client, spec: HttpRequestSpec, start: u64, known_length: Option<u64>) -> Result<(ChunkReader, HttpProbe), SourceError> {
+async fn start_reader(http: HttpClients, spec: HttpRequestSpec, start: u64, known_length: Option<u64>) -> Result<(ChunkReader, HttpProbe), SourceError> {
     let first_end = spec.range_window.map(|window| start + window - 1);
-    let response  = request(&client, &spec, start, first_end).await?;
+    let response  = request(&http, &spec, start, first_end).await?;
     let status    = response.status();
 
     if !(status.is_success()) {
@@ -124,7 +124,7 @@ async fn start_reader(client: Client, spec: HttpRequestSpec, start: u64, known_l
                     }
 
                     let end  = total.map(|total| (offset + window).min(total) - 1).unwrap_or(offset + window - 1);
-                    response = match request(&client, &spec, offset, Some(end)).await {
+                    response = match request(&http, &spec, offset, Some(end)).await {
                         Ok(next) if next.status().is_success() => next,
                         Ok(next) => {
                             let _ = sender.send(Err(SourceError::Http { status: next.status().as_u16(), body: String::new() })).await;
@@ -147,13 +147,13 @@ async fn start_reader(client: Client, spec: HttpRequestSpec, start: u64, known_l
     Ok((ChunkReader { receiver, current: Bytes::new(), task }, probe))
 }
 
-async fn request(client: &Client, spec: &HttpRequestSpec, start: u64, end: Option<u64>) -> Result<reqwest::Response, SourceError> {
+async fn request(http: &HttpClients, spec: &HttpRequestSpec, start: u64, end: Option<u64>) -> Result<reqwest::Response, SourceError> {
     let range = match end {
         Some(end) => format!("bytes={start}-{end}"),
         None => format!("bytes={start}-"),
     };
 
-    Ok(client.get(&spec.url).headers(spec.headers.clone()).header(RANGE, range).send().await?)
+    http.send(false, |client| client.get(&spec.url).headers(spec.headers.clone()).header(RANGE, &range).send()).await
 }
 
 fn total_length(headers: &HeaderMap, status: StatusCode, start: u64) -> Option<u64> {

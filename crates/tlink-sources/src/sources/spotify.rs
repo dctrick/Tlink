@@ -47,11 +47,13 @@ impl SpotifySource {
 
         let response = sources
             .http
-            .default_client()
-            .post("https://accounts.spotify.com/api/token")
-            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
-            .form(&[("grant_type", "client_credentials")])
-            .send()
+            .send(false, |client| {
+                client
+                    .post("https://accounts.spotify.com/api/token")
+                    .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
+                    .form(&[("grant_type", "client_credentials")])
+                    .send()
+            })
             .await?;
 
         let status = response.status();
@@ -68,9 +70,9 @@ impl SpotifySource {
         Ok(token)
     }
 
-    async fn get(&self, sources: &Sources, url: &str) -> Result<Value, SourceError> {
+    async fn get(&self, sources: &Sources, url: &str, is_search: bool) -> Result<Value, SourceError> {
         let token    = self.token(sources).await?;
-        let response = sources.http.default_client().get(url).bearer_auth(token).send().await?;
+        let response = sources.http.send(is_search, |client| client.get(url).bearer_auth(&token).send()).await?;
         let status   = response.status();
         let body     = response.text().await?;
 
@@ -109,7 +111,7 @@ impl SpotifySource {
                 break;
             }
 
-            page = self.get(sources, next).await?;
+            page = self.get(sources, next, false).await?;
         }
 
         Ok(tracks)
@@ -182,7 +184,7 @@ impl SourceManager for SpotifySource {
         let market = &self.config.country_code;
 
         if let Some(query) = strip_prefix(identifier, &["spsearch:"]) {
-            let response = self.get(sources, &format!("{API}/search?q={}&type=track&limit=10&market={market}", urlencode(query))).await?;
+            let response = self.get(sources, &format!("{API}/search?q={}&type=track&limit=10&market={market}", urlencode(query)), true).await?;
             let tracks: Vec<Track> = response.pointer("/tracks/items").and_then(Value::as_array).into_iter().flatten().filter_map(|item| spotify_track(item, None)).collect();
             return Ok(Some(if tracks.is_empty() { LoadResult::Empty(None) } else { LoadResult::Search(tracks) }));
         }
@@ -196,24 +198,24 @@ impl SourceManager for SpotifySource {
 
         let result = match kind {
             "track" => {
-                let response = self.get(sources, &format!("{API}/tracks/{id}?market={market}")).await?;
+                let response = self.get(sources, &format!("{API}/tracks/{id}?market={market}"), false).await?;
                 spotify_track(&response, None).map(LoadResult::Track).unwrap_or(LoadResult::Empty(None))
             }
             "album" => {
-                let album  = self.get(sources, &format!("{API}/albums/{id}?market={market}")).await?;
+                let album  = self.get(sources, &format!("{API}/albums/{id}?market={market}"), false).await?;
                 let first  = album.get("tracks").cloned().ok_or_else(|| SourceError::Parse("spotify album without tracks".into()))?;
                 let tracks = self.paged(sources, first, self.config.album_limit, Some(&album)).await?;
                 collection(&album, "album", identifier, tracks)
             }
             "playlist" => {
-                let playlist = self.get(sources, &format!("{API}/playlists/{id}?market={market}&fields=name,images,owner(display_name)")).await?;
-                let first    = self.get(sources, &format!("{API}/playlists/{id}/tracks?limit=100&market={market}")).await?;
+                let playlist = self.get(sources, &format!("{API}/playlists/{id}?market={market}&fields=name,images,owner(display_name)"), false).await?;
+                let first    = self.get(sources, &format!("{API}/playlists/{id}/tracks?limit=100&market={market}"), false).await?;
                 let tracks   = self.paged(sources, first, self.config.playlist_limit, None).await?;
                 collection(&playlist, "playlist", identifier, tracks)
             }
             _ => {
-                let artist = self.get(sources, &format!("{API}/artists/{id}")).await?;
-                let top    = self.get(sources, &format!("{API}/artists/{id}/top-tracks?market={market}")).await?;
+                let artist = self.get(sources, &format!("{API}/artists/{id}"), false).await?;
+                let top    = self.get(sources, &format!("{API}/artists/{id}/top-tracks?market={market}"), false).await?;
                 let tracks = top.get("tracks").and_then(Value::as_array).into_iter().flatten().filter_map(|item| spotify_track(item, None)).collect();
                 let mut result = collection(&artist, "artist", identifier, tracks);
 
