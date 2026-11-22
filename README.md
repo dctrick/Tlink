@@ -153,11 +153,11 @@ Measured on Windows against Lavalink 4.2.2 (JDK 26.0.1) with identical `applicat
 
 | Metric | Tlink 0.1.0 (`--release`) | Lavalink 4.2.2 (Java 26) |
 |---|---:|---:|
-| Startup time | 277 ms | 5,389 ms |
-| Idle RSS (`N = 0`) | 15.4 MB | 483.0 MB |
-| `N = 10` RSS / CPU / deficit | 44.1 MB / 14.4% / 0 | 513.5 MB / 0.0% / 0 |
-| `N = 100` RSS / CPU / deficit | 282.0 MB / 17.4% / 0 | 543.0 MB / 0.9% / 0 |
-| `N = 500` RSS / CPU / deficit | 1,271.8 MB / 12.5% / 0 | 658.0 MB / 5.1% / 0 |
+| Startup time | 280 ms | 3,781 ms |
+| Idle RSS (`N = 0`) | 15.3 MB | 587.2 MB |
+| `N = 10` RSS / CPU / deficit | 28.7 MB / 0.0% / 0 | 604.7 MB / 0.9% / 0 |
+| `N = 100` RSS / CPU / deficit | 133.4 MB / 0.9% / 0 | 637.8 MB / 4.2% / 0 |
+| `N = 500` RSS / CPU / deficit | 590.7 MB / 0.0% / 0 | 749.8 MB / 0.5% / 0 |
 
 ## License
 

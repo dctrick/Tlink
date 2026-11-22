@@ -91,18 +91,18 @@ impl PlayerShared {
         counters.nulled.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn tick(&self, counters: &FrameCounters) {
+    pub fn tick(&self, counters: &FrameCounters) -> bool {
         let Some(sender) = self.sender.lock().clone() else {
-            return;
+            return false;
         };
 
         if !sender.is_connected() {
-            return;
+            return false;
         }
 
         if self.paused.load(Ordering::Relaxed) {
             self.send_silence(&sender, counters);
-            return;
+            return true;
         }
 
         let mut feed_slot = self.feed.lock();
@@ -110,12 +110,12 @@ impl PlayerShared {
         let Some(feed) = feed_slot.as_mut() else {
             drop(feed_slot);
             self.send_silence(&sender, counters);
-            return;
+            return true;
         };
 
         if feed.generation != self.generation.load(Ordering::Relaxed) {
             *feed_slot = None;
-            return;
+            return true;
         }
 
         loop {
@@ -133,7 +133,7 @@ impl PlayerShared {
                         Err(error) => tracing::debug!(guild = self.guild_id, %error, "frame send failed"),
                     }
 
-                    return;
+                    return true;
                 }
                 Ok(Frame::TrackStarted { track }) => {
                     feed.track = Some(track.clone());
@@ -168,13 +168,13 @@ impl PlayerShared {
 
                     drop(feed_slot);
                     self.send_silence(&sender, counters);
-                    return;
+                    return true;
                 }
                 Err(TryRecvError::Disconnected) => {
                     *feed_slot = None;
                     drop(feed_slot);
                     self.send_silence(&sender, counters);
-                    return;
+                    return true;
                 }
             }
         }

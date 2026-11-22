@@ -9,7 +9,7 @@ use crate::shared::PlayerShared;
 
 const TICK: Duration        = Duration::from_millis(20);
 const MAX_DRIFT: Duration   = Duration::from_millis(200);
-const SPIN_WINDOW: Duration = Duration::from_micros(800);
+const SPIN_WINDOW: Duration = Duration::from_micros(200);
 
 #[derive(Default)]
 pub struct FrameCounters {
@@ -62,13 +62,24 @@ fn run_lane(registrations: Receiver<Weak<PlayerShared>>, counters: Arc<FrameCoun
     let mut deadline                          = Instant::now() + TICK;
 
     loop {
+        if players.is_empty() {
+            let Ok(first) = registrations.recv() else {
+                return;
+            };
+
+            players.push(first);
+            deadline = Instant::now();
+        }
+
         while let Ok(player) = registrations.try_recv() {
             players.push(player);
         }
 
+        let mut active = false;
+
         players.retain(|weak| match weak.upgrade() {
             Some(player) => {
-                player.tick(&counters);
+                active |= player.tick(&counters);
                 true
             }
             None => false,
@@ -81,11 +92,11 @@ fn run_lane(registrations: Receiver<Weak<PlayerShared>>, counters: Arc<FrameCoun
         }
 
         deadline += TICK;
-        sleep_until(deadline);
+        sleep_until(deadline, active);
     }
 }
 
-fn sleep_until(deadline: Instant) {
+fn sleep_until(deadline: Instant, precise: bool) {
     loop {
         let now = Instant::now();
 
@@ -95,10 +106,15 @@ fn sleep_until(deadline: Instant) {
 
         let remaining = deadline - now;
 
+        if !precise {
+            std::thread::sleep(remaining);
+            return;
+        }
+
         if remaining > SPIN_WINDOW {
             std::thread::sleep(remaining - SPIN_WINDOW);
         } else {
-            std::thread::yield_now();
+            std::hint::spin_loop();
         }
     }
 }

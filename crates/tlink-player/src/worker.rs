@@ -211,25 +211,17 @@ struct Worker {
     filters:     Filters,
     filters_rev: u64,
     volume:      u16,
-    encoder:     Encoder,
+    encoder:     Option<Encoder>,
 }
 
 pub fn spawn(context: Arc<PlayerContext>, shared: Arc<PlayerShared>, generation: u64, job: Option<TrackJob>, output: Sender<Frame>, drain: Receiver<Frame>, control: Receiver<Control>) {
     std::thread::Builder::new()
         .name(format!("tlink-render-{}", shared.guild_id))
-        .stack_size(512 * 1024)
+        .stack_size(256 * 1024)
         .spawn(move || {
             let filters     = shared.filters.lock().clone();
             let filters_rev = shared.filters_rev.load(Ordering::Relaxed);
             let volume      = shared.volume.load(Ordering::Relaxed);
-
-            let encoder = match Encoder::new(context.settings.encoder) {
-                Ok(encoder) => encoder,
-                Err(error) => {
-                    warn!(%error, "opus encoder init failed");
-                    return;
-                }
-            };
 
             let main = match job {
                 Some(job) => {
@@ -264,7 +256,7 @@ pub fn spawn(context: Arc<PlayerContext>, shared: Arc<PlayerShared>, generation:
                 filters,
                 filters_rev,
                 volume,
-                encoder,
+                encoder: None,
             };
 
             worker.run();
@@ -287,7 +279,7 @@ impl Worker {
         self.shared.generation.load(Ordering::Relaxed) == self.generation
     }
 
-    fn emit(&self, frame: Frame) -> bool {
+    fn emit(&mut self, frame: Frame) -> bool {
         let mut frame = frame;
 
         loop {
@@ -295,52 +287,71 @@ impl Worker {
                 return false;
             }
 
-            match self.output.send_timeout(frame, std::time::Duration::from_millis(100)) {
-                Ok(()) => return true,
-                Err(crossbeam_channel::SendTimeoutError::Timeout(returned)) => frame = returned,
-                Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return false,
+            let mut pending = Some(frame);
+
+            crossbeam_channel::select! {
+                send(self.output, pending.take().expect("frame present")) -> result => return result.is_ok(),
+                recv(self.control) -> received => {
+                    match received {
+                        Ok(control) => {
+                            let discard = matches!(control, Control::Seek(_));
+                            self.handle_control(control);
+
+                            if discard {
+                                return true;
+                            }
+
+                            frame = pending.expect("frame not sent");
+                        }
+                        Err(_) => return false,
+                    }
+                }
             }
+        }
+    }
+
+    fn handle_control(&mut self, control: Control) {
+        match control {
+            Control::Seek(target) => {
+                if !self.context.settings.use_seek_ghosting {
+                    while self.drain.try_recv().is_ok() {}
+                }
+
+                if let Some(main) = self.main.as_mut()
+                    && let Err(exception) = main.seek(&self.context, target, &self.filters)
+                {
+                    warn!(message = exception.message, "seek failed");
+                }
+
+                self.fade = None;
+                self.shared.position_ms.store(target, Ordering::Relaxed);
+            }
+            Control::SetEnd(end) => {
+                if let Some(main) = self.main.as_mut() {
+                    main.end_ms = end;
+                }
+            }
+            Control::SetNext(next) => {
+                self.preloaded = None;
+                self.next      = next;
+                self.preload_next();
+            }
+            Control::AddLayer { id, job, volume } => match Pipeline::open(&self.context, job, &self.filters) {
+                Ok(pipeline) => {
+                    self.layers.retain(|layer| layer.id != id);
+                    self.layers.push(Layer { id, pipeline, volume });
+                }
+                Err(exception) => {
+                    let _ = self.shared.events.send(PlayerEvent::LayerEnd { id, reason: TrackEndReason::LoadFailed, message: exception.message });
+                }
+            },
+            Control::RemoveLayer(id) => self.layers.retain(|layer| layer.id != id),
         }
     }
 
     fn apply_controls(&mut self) {
         while let Ok(control) = self.control.try_recv() {
-            match control {
-                Control::Seek(target) => {
-                    if !self.context.settings.use_seek_ghosting {
-                        while self.drain.try_recv().is_ok() {}
-                    }
-
-                    if let Some(main) = self.main.as_mut()
-                        && let Err(exception) = main.seek(&self.context, target, &self.filters)
-                    {
-                        warn!(message = exception.message, "seek failed");
-                    }
-
-                    self.fade = None;
-                    self.shared.position_ms.store(target, Ordering::Relaxed);
-                }
-                Control::SetEnd(end) => {
-                    if let Some(main) = self.main.as_mut() {
-                        main.end_ms = end;
-                    }
-                }
-                Control::SetNext(next) => {
-                    self.preloaded = None;
-                    self.next      = next;
-                    self.preload_next();
-                }
-                Control::AddLayer { id, job, volume } => match Pipeline::open(&self.context, job, &self.filters) {
-                    Ok(pipeline) => {
-                        self.layers.retain(|layer| layer.id != id);
-                        self.layers.push(Layer { id, pipeline, volume });
-                    }
-                    Err(exception) => {
-                        let _ = self.shared.events.send(PlayerEvent::LayerEnd { id, reason: TrackEndReason::LoadFailed, message: exception.message });
-                    }
-                },
-                Control::RemoveLayer(id) => self.layers.retain(|layer| layer.id != id),
-            }
+            self.handle_control(control);
         }
 
         let revision = self.shared.filters_rev.load(Ordering::Relaxed);
@@ -492,7 +503,18 @@ impl Worker {
             self.chain.process(&mut frame);
             self.mix_layers(&mut frame, &mut mix);
 
-            let opus = match self.encoder.encode(&frame) {
+            let encoder = match self.encoder.as_mut() {
+                Some(encoder) => encoder,
+                None => match Encoder::new(self.context.settings.encoder) {
+                    Ok(encoder) => self.encoder.insert(encoder),
+                    Err(error) => {
+                        warn!(%error, "opus encoder init failed");
+                        return;
+                    }
+                },
+            };
+
+            let opus = match encoder.encode(&frame) {
                 Ok(opus) => opus.to_vec(),
                 Err(error) => {
                     warn!(%error, "opus encode failed");

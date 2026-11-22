@@ -18,7 +18,7 @@ pub fn prefetch_chunks_for(buffer_duration_ms: i64) -> usize {
     }
 
     let clamped = buffer_duration_ms.max(40) as usize;
-    ((clamped * 64) / 400).clamp(1, 1024)
+    (clamped / 100).clamp(1, 32)
 }
 
 #[derive(Clone)]
@@ -296,8 +296,8 @@ mod tests {
         assert_eq!(prefetch_chunks_for(-100), 1);
         assert_eq!(prefetch_chunks_for(0), 1);
         assert_eq!(prefetch_chunks_for(10), prefetch_chunks_for(40));
-        assert_eq!(prefetch_chunks_for(400), 64);
-        assert_eq!(prefetch_chunks_for(800), 128);
+        assert_eq!(prefetch_chunks_for(400), 4);
+        assert_eq!(prefetch_chunks_for(800), 8);
 
         let small = HttpClients::new(
             HttpSettings { proxy: None, connect_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), buffer_duration_ms: 40 },
@@ -313,7 +313,7 @@ mod tests {
 
         let (small_tx, _) = mpsc::channel::<Result<Bytes, SourceError>>(small.prefetch_chunks());
         let (large_tx, _) = mpsc::channel::<Result<Bytes, SourceError>>(large.prefetch_chunks());
-        assert_eq!(small_tx.max_capacity(), 6);
-        assert_eq!(large_tx.max_capacity(), 128);
+        assert_eq!(small_tx.max_capacity(), 1);
+        assert_eq!(large_tx.max_capacity(), 8);
     }
 }

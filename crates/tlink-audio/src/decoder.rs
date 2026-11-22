@@ -42,7 +42,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn open(input: MediaInput) -> Result<Self, AudioError> {
-        let stream   = MediaSourceStream::new(input.source, MediaSourceStreamOptions { buffer_len: 256 * 1024 });
+        let stream   = MediaSourceStream::new(input.source, MediaSourceStreamOptions { buffer_len: 64 * 1024 });
         let mut hint = Hint::new();
 
         if let Some(extension) = &input.extension {
@@ -96,9 +96,9 @@ impl Decoder {
             time_base,
             rate,
             duration_ms,
-            interleaved: Vec::with_capacity(16_384),
-            stereo:      Vec::with_capacity(16_384),
-            packet:      Vec::with_capacity(1_500),
+            interleaved: Vec::new(),
+            stereo:      Vec::new(),
+            packet:      Vec::new(),
             position_ms: 0,
             passthrough: false,
         })

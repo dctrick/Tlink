@@ -19,7 +19,8 @@ pub struct TimescaleStage {
     speed:       f64,
     pitch:       f64,
     rate:        f64,
-    stretcher:   Stretcher,
+    tempo:       f64,
+    stretcher:   Option<Stretcher>,
     scratch:     Vec<f32>,
 }
 
@@ -31,8 +32,9 @@ impl TimescaleStage {
             speed:      1.0,
             pitch:      1.0,
             rate:       1.0,
-            stretcher:  Stretcher::new(),
-            scratch:    Vec::with_capacity(8_192),
+            tempo:      1.0,
+            stretcher:  None,
+            scratch:    Vec::new(),
         }
     }
 
@@ -50,8 +52,15 @@ impl TimescaleStage {
         self.speed      = speed;
         self.pitch      = pitch;
         self.rate       = rate;
+        self.tempo      = speed / pitch;
         self.resampler.set_step(f64::from(input_rate) / f64::from(SAMPLE_RATE) * pitch * rate);
-        self.stretcher.tempo = speed / pitch;
+
+        if (self.tempo - 1.0).abs() < 1e-6 {
+            self.stretcher = None;
+            self.scratch   = Vec::new();
+        } else {
+            self.stretcher.get_or_insert_with(Stretcher::new).tempo = self.tempo;
+        }
     }
 
     pub fn speed_factor(&self) -> f64 {
@@ -60,19 +69,23 @@ impl TimescaleStage {
 
     pub fn reset(&mut self) {
         self.resampler.reset();
-        self.stretcher.reset();
+
+        if let Some(stretcher) = self.stretcher.as_mut() {
+            stretcher.reset();
+        }
+
         self.scratch.clear();
     }
 
     pub fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
-        if (self.stretcher.tempo - 1.0).abs() < 1e-6 {
+        let Some(stretcher) = self.stretcher.as_mut() else {
             self.resampler.process(input, output);
             return;
-        }
+        };
 
         self.scratch.clear();
         self.resampler.process(input, &mut self.scratch);
-        self.stretcher.process(&self.scratch, output);
+        stretcher.process(&self.scratch, output);
     }
 }
 
