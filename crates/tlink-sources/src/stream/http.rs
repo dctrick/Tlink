@@ -35,10 +35,11 @@ impl HttpRequestSpec {
 }
 
 pub struct HttpProbe {
-    pub length:       Option<u64>,
-    pub seekable:     bool,
-    pub content_type: Option<String>,
-    pub icy_name:     Option<String>,
+    pub length:          Option<u64>,
+    pub seekable:        bool,
+    pub content_type:    Option<String>,
+    pub icy_name:        Option<String>,
+    pub icy_description: Option<String>,
 }
 
 struct ChunkReader {
@@ -100,12 +101,13 @@ async fn start_reader(http: HttpClients, spec: HttpRequestSpec, start: u64, know
         return Err(SourceError::Http { status: status.as_u16(), body: body.chars().take(300).collect() });
     }
 
-    let headers      = response.headers();
-    let total        = total_length(headers, status, start).or(known_length);
-    let seekable     = status == StatusCode::PARTIAL_CONTENT || headers.get("accept-ranges").is_some_and(|value| value == "bytes");
-    let content_type = headers.get("content-type").and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let icy_name     = headers.get("icy-name").and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let probe        = HttpProbe { length: total, seekable, content_type, icy_name };
+    let headers         = response.headers();
+    let total           = total_length(headers, status, start).or(known_length);
+    let seekable        = status == StatusCode::PARTIAL_CONTENT || headers.get("accept-ranges").is_some_and(|value| value == "bytes");
+    let content_type    = headers.get("content-type").and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let icy_name        = headers.get("icy-name").and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let icy_description = headers.get("icy-description").and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let probe           = HttpProbe { length: total, seekable, content_type, icy_name, icy_description };
 
     let (sender, receiver) = mpsc::channel(http.prefetch_chunks());
 
