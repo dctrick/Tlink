@@ -252,8 +252,9 @@ enum Stage {
 }
 
 pub struct FilterChain {
-    stages: Vec<Stage>,
-    gain:   f32,
+    stages:        Vec<Stage>,
+    filter_volume: f32,
+    gain:          f32,
 }
 
 impl FilterChain {
@@ -337,7 +338,11 @@ impl FilterChain {
         let filter_volume = filters.volume.unwrap_or(1.0).clamp(0.0, 5.0);
         let gain          = filter_volume * volume_curve(volume_percent);
 
-        Self { stages, gain }
+        Self { stages, filter_volume, gain }
+    }
+
+    pub fn set_volume(&mut self, volume_percent: u16) {
+        self.gain = self.filter_volume * volume_curve(volume_percent);
     }
 
     pub fn is_transparent(&self) -> bool {
