@@ -4,7 +4,7 @@ Tlink is a standalone Discord audio node written in Rust. It speaks the Lavalink
 
 ## Status
 
-Tlink is early. The REST API, the websocket, sessions and resuming pass a Shoukaku compatibility test (18 of 18 checks). Playback into a live Discord voice channel has not been tested yet, so treat voice as unverified.
+Tlink is early. The REST API, websocket, sessions, resuming, and Tlink extras pass the Shoukaku compatibility test (23 of 23 checks), and live Discord voice playback (gateway v8, UDP, AEAD-AES-256-GCM, DAVE E2EE, and seeking) is verified with discord.js + Shoukaku.
 
 ## Features
 
