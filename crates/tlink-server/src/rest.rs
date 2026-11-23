@@ -2,12 +2,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tlink_player::{Player, TrackJob};
+use tlink_plugin_sdk::HttpRequest as PluginHttpRequest;
 use tlink_protocol::{
     DecodedTrack, Filters, Info, JsonObject, LoadResult, Player as PlayerModel, SessionInfo, Track, UpdatePlayer, UpdatePlayerTrack, UpdateSession, Version,
     VoiceState, decode_track as decode_encoded,
@@ -505,4 +507,48 @@ pub async fn health(State(state): State<AppState>) -> Response {
     }
 
     (StatusCode::OK, Json(json!({ "status": "ok", "draining": false }))).into_response()
+}
+
+pub async fn plugin_root(State(state): State<AppState>, Path(name): Path<String>, request: Request) -> ApiResult<Response> {
+    dispatch_plugin_http(state, name, "/".to_owned(), request).await
+}
+
+pub async fn plugin_route(State(state): State<AppState>, Path((name, path)): Path<(String, String)>, request: Request) -> ApiResult<Response> {
+    dispatch_plugin_http(state, name, format!("/{path}"), request).await
+}
+
+async fn dispatch_plugin_http(state: AppState, name: String, path: String, request: Request) -> ApiResult<Response> {
+    let Some(host) = &state.plugins else {
+        return Err(ApiError::not_found(format!("plugin {name} not found")));
+    };
+
+    let (parts, body) = request.into_parts();
+    let method        = parts.method.as_str().to_owned();
+    let query         = parts.uri.query().unwrap_or_default().to_owned();
+    let headers       = parts
+        .headers
+        .iter()
+        .filter_map(|(key, value)| value.to_str().ok().map(|value| (key.as_str().to_owned(), value.to_owned())))
+        .collect();
+    let body          = to_bytes(body, 2 * 1024 * 1024).await.map_err(|error| ApiError::bad_request(error.to_string()))?.to_vec();
+
+    let plugin_request = PluginHttpRequest { method, path, query, headers, body };
+
+    let Some(result) = host.handle_http(&name, plugin_request).await else {
+        return Err(ApiError::not_found(format!("plugin {name} not found")));
+    };
+
+    let plugin_response = result.map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let status          = StatusCode::from_u16(plugin_response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response    = Response::builder().status(status);
+
+    for (key, value) in plugin_response.headers {
+        if let (Ok(key), Ok(value)) = (HeaderName::from_bytes(key.as_bytes()), HeaderValue::from_str(&value)) {
+            response = response.header(key, value);
+        }
+    }
+
+    response
+        .body(Body::from(plugin_response.body))
+        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }

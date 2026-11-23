@@ -14,9 +14,11 @@ rand           = { workspace = true }
 serde          = { workspace = true }
 serde_json     = { workspace = true }
 sysinfo        = { workspace = true }
-tlink-player   = { workspace = true }
-tlink-protocol = { workspace = true }
-tlink-sources  = { workspace = true }
+tlink-player     = { workspace = true }
+tlink-plugin-sdk = { workspace = true }
+tlink-plugins    = { workspace = true }
+tlink-protocol   = { workspace = true }
+tlink-sources    = { workspace = true }
 tokio          = { workspace = true }
 tower-http     = { workspace = true }
 tracing        = { workspace = true }

@@ -216,6 +216,8 @@ pub struct PluginsSection {
     pub lavalyrics:   Option<Toggle>,
     pub sponsorblock: Option<Toggle>,
     pub lavasearch:   Option<Toggle>,
+    #[serde(flatten)]
+    pub custom:       HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -428,19 +430,41 @@ fn default_metrics_path() -> String {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PluginDownloadConfig {
+    pub url:      String,
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TlinkSection {
     #[serde(default)]
-    pub voice_receive:  bool,
-    pub send_threads:   Option<usize>,
-    pub opus_bitrate:   Option<i32>,
+    pub voice_receive:       bool,
+    pub send_threads:        Option<usize>,
+    pub opus_bitrate:        Option<i32>,
     #[serde(default = "default_packet_loss")]
     pub packet_loss_percent: i32,
+    #[serde(default = "default_plugins_dir")]
+    pub plugins_dir:         String,
+    #[serde(default)]
+    pub plugins:             Vec<PluginDownloadConfig>,
 }
 
 impl Default for TlinkSection {
     fn default() -> Self {
-        Self { voice_receive: false, send_threads: None, opus_bitrate: None, packet_loss_percent: default_packet_loss() }
+        Self {
+            voice_receive:       false,
+            send_threads:        None,
+            opus_bitrate:        None,
+            packet_loss_percent: default_packet_loss(),
+            plugins_dir:         default_plugins_dir(),
+            plugins:             Vec::new(),
+        }
     }
+}
+
+fn default_plugins_dir() -> String {
+    "plugins".into()
 }
 
 fn default_packet_loss() -> i32 {
