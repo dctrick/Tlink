@@ -120,6 +120,9 @@ tlink:
   #sendThreads: 2
   #opusBitrate: 128000
   packetLossPercent: 5
+  pluginsDir: ./plugins
+  plugins: []
+  #  - url: https://github.com/user/my-plugin/releases/latest/download/my-plugin.wasm
 
 logging:
   #file:

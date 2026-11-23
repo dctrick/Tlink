@@ -1,0 +1,21 @@
+[package]
+name                   = "tlink-plugins"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait      = { workspace = true }
+parking_lot      = { workspace = true }
+reqwest          = { workspace = true }
+serde            = { workspace = true }
+serde_json       = { workspace = true }
+thiserror        = { workspace = true }
+tlink-audio      = { workspace = true }
+tlink-plugin-sdk = { workspace = true }
+tlink-protocol   = { workspace = true }
+tlink-sources    = { workspace = true }
+tokio            = { workspace = true }
+tracing          = { workspace = true }
+wasmtime         = { workspace = true }

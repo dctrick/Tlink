@@ -16,9 +16,10 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use parking_lot::Mutex;
 use tlink_player::PlayerContext;
+use tlink_plugins::PluginHost;
 use tlink_protocol::{Git, OutgoingMessage, PluginEntry};
 use tlink_sources::Sources;
 use tracing::info;
@@ -54,6 +55,7 @@ pub struct StateInner {
     pub sessions:       Mutex<HashMap<String, Arc<Session>>>,
     pub sources:        Arc<Sources>,
     pub players:        Arc<PlayerContext>,
+    pub plugins:        Option<Arc<PluginHost>>,
     pub started:        Instant,
     pub stats:          stats::StatsCollector,
     pub connection_ids: AtomicU64,
@@ -67,15 +69,20 @@ pub fn now_millis() -> u64 {
 }
 
 pub fn build_state(config: ServerConfig, sources: Arc<Sources>, players: Arc<PlayerContext>) -> AppState {
+    build_state_with_plugins(config, sources, players, None)
+}
+
+pub fn build_state_with_plugins(config: ServerConfig, sources: Arc<Sources>, players: Arc<PlayerContext>, plugins: Option<Arc<PluginHost>>) -> AppState {
     Arc::new(StateInner {
         config,
-        sessions: Mutex::new(HashMap::new()),
+        sessions:       Mutex::new(HashMap::new()),
         sources,
-        stats: stats::StatsCollector::new(),
+        stats:          stats::StatsCollector::new(),
         players,
-        started: Instant::now(),
+        plugins,
+        started:        Instant::now(),
         connection_ids: AtomicU64::new(1),
-        draining: AtomicBool::new(false),
+        draining:       AtomicBool::new(false),
     })
 }
 
@@ -105,6 +112,8 @@ pub fn router(state: AppState) -> Router {
         .route("/routeplanner/free/address", post(rest::free_address))
         .route("/routeplanner/free/all", post(rest::free_all))
         .route("/tlink/drain", post(rest::drain))
+        .route("/plugins/{name}", any(rest::plugin_root))
+        .route("/plugins/{name}/{*path}", any(rest::plugin_route))
         .nest("/sessions/{session_id}", session_routes);
 
     if let Some(path) = &state.config.metrics_path {

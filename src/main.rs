@@ -13,6 +13,7 @@ use std::time::Duration;
 use tlink_audio::filters::FILTER_NAMES;
 use tlink_audio::{EncoderSettings, ResamplingQuality};
 use tlink_player::{PlayerContext, PlayerSettings, Scheduler};
+use tlink_plugins::{PluginDownload, PluginHost};
 use tlink_protocol::{Git, PluginEntry};
 use tlink_server::{ServerConfig, TlsConfig};
 use tlink_sources::sources::{
@@ -248,10 +249,6 @@ fn build_sources(config: &AppConfig) -> Result<(Sources, Vec<PluginEntry>), Stri
         list.register(Arc::new(LocalSource));
     }
 
-    if server.sources.http {
-        list.register(Arc::new(HttpSource));
-    }
-
     Ok((list, plugins))
 }
 
@@ -265,8 +262,36 @@ fn resampling(raw: &str) -> Result<ResamplingQuality, String> {
 }
 
 async fn run(config: AppConfig) -> Result<(), String> {
-    let (sources, mut plugins) = build_sources(&config)?;
-    let server                 = &config.lavalink.server;
+    let (mut sources, mut plugins) = build_sources(&config)?;
+    let downloads: Vec<PluginDownload> = config
+        .tlink
+        .plugins
+        .iter()
+        .map(|entry| PluginDownload { url: entry.url.clone(), filename: entry.filename.clone() })
+        .collect();
+
+    let plugin_host = PluginHost::load_dir(
+        std::path::Path::new(&config.tlink.plugins_dir),
+        &downloads,
+        &config.plugins.custom,
+        sources.http.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+
+    for source in plugin_host.sources() {
+        sources.register(source);
+    }
+
+    if config.lavalink.server.sources.http {
+        sources.register(Arc::new(HttpSource));
+    }
+
+    plugins.extend(plugin_host.entries());
+    let plugin_host = Arc::new(plugin_host);
+
+    let server       = &config.lavalink.server;
     let toggle                 = |entry: &Option<config::Toggle>| entry.as_ref().is_none_or(|toggle| toggle.enabled);
     let lyrics                 = toggle(&config.plugins.lavalyrics);
     let sponsorblock           = toggle(&config.plugins.sponsorblock);
@@ -344,7 +369,7 @@ async fn run(config: AppConfig) -> Result<(), String> {
     };
 
     info!(sources = ?players.sources.names(), send_threads = threads, "starting tlink {version}");
-    let state = tlink_server::build_state(server_config, Arc::clone(&players.sources), players);
+    let state = tlink_server::build_state_with_plugins(server_config, Arc::clone(&players.sources), players, Some(plugin_host));
     tlink_server::serve(state).await.map_err(|error| error.to_string())
 }
 
